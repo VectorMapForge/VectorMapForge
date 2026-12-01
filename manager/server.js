@@ -19,6 +19,8 @@ const DATA_DIR        = process.env.DATA_DIR || '/osm_data';
 const TEMP_DIR        = process.env.TEMP_DIR || '/osm_temp';
 const DB_PATH         = path.join(DATA_DIR, 'db.json');
 const TILESERVER_ROOT = path.join(DATA_DIR, 'tileserver');
+// Release tags of the style and fonts fetched on first start (see docs/dependencies.md).
+const OSM_BRIGHT_VERSION = 'v1.11';
 
 const upload = multer({ dest: '/tmp/uploads/' });
 
@@ -385,7 +387,8 @@ async function provisionStyles() {
   if (fs.existsSync(path.join(brightDir, 'style.json'))) return;
   console.log('Provisioning osm-bright style...');
   fs.mkdirSync(brightDir, { recursive: true });
-  await sh(`curl -sL https://github.com/openmaptiles/osm-bright-gl-style/archive/refs/heads/master.tar.gz | tar -xz -C "${brightDir}" --strip-components=1`);
+  // Pinned to a release, so every install gets the same style (see docs/dependencies.md).
+  await sh(`curl -sL https://github.com/openmaptiles/osm-bright-gl-style/archive/refs/tags/${OSM_BRIGHT_VERSION}.tar.gz | tar -xz -C "${brightDir}" --strip-components=1`);
   const styleJson = JSON.parse(fs.readFileSync(path.join(brightDir, 'style.json'), 'utf8'));
   styleJson.glyphs = '{fontstack}/{range}.pbf';
   if (styleJson.sources?.openmaptiles) styleJson.sources.openmaptiles.url = 'mbtiles://openmaptiles';
@@ -637,9 +640,12 @@ publicApp.get('/data.json', (req, res) => {
   res.json(sources);
 });
 
-publicApp.use('/data', createProxyMiddleware({
+// Mounted at the root with pathFilter: since http-proxy-middleware v3 a mount path given to
+// app.use() is stripped before proxying, and tileserver-rs expects the full /data/... path.
+publicApp.use(createProxyMiddleware({
   target: tileserverUrl,
-  changeOrigin: true
+  changeOrigin: true,
+  pathFilter: '/data'
 }));
 
 // ── Admin app ─────────────────────────────────────────────────────────────────
@@ -740,7 +746,7 @@ adminApp.post('/api/cancel', (req, res) => {
 });
 
 adminApp.post('/api/remove', async (req, res) => {
-  const { regionId } = req.body;
+  const { regionId } = req.body ?? {};
   if (!regionId) return res.status(400).json({ error: 'regionId required' });
   try {
     closeMbtilesDb(regionId);
@@ -793,7 +799,7 @@ adminApp.post('/api/check-updates', async (req, res) => {
 });
 
 adminApp.post('/api/refresh-source', async (req, res) => {
-  const sourceId = req.body.source || 'geofabrik';
+  const sourceId = req.body?.source || 'geofabrik';
   const source = getSource(sourceId);
   if (!source) return res.status(400).json({ error: `Unknown source: ${sourceId}` });
   try {
@@ -804,7 +810,7 @@ adminApp.post('/api/refresh-source', async (req, res) => {
 });
 
 adminApp.post('/api/export', (req, res) => {
-  const { regionIds } = req.body;
+  const { regionIds } = req.body ?? {};
   if (!regionIds?.length) return res.status(400).json({ error: 'regionIds required' });
   const zip = new AdmZip();
   const exportDb = { regions: {} };
@@ -898,7 +904,7 @@ adminApp.post('/api/regenerate-styles', (req, res) => {
 
 adminApp.post('/api/update', async (req, res) => {
   if (BUILD_DISABLED) return res.status(403).json({ error: 'Build is disabled on this instance.' });
-  const { regionId, source: sourceId = 'geofabrik', mirror: mirrorId, customMirrorBase } = req.body;
+  const { regionId, source: sourceId = 'geofabrik', mirror: mirrorId, customMirrorBase } = req.body ?? {};
   const source = getSource(sourceId);
   const region = source ? getRegionById(regionId, sourceId) : null;
   if (!source)   return res.status(400).json({ error: `Unknown source: ${sourceId}` });
@@ -939,7 +945,7 @@ adminApp.post('/api/update', async (req, res) => {
     }
 
     currentTask.status = 'Building vectors...';
-    const tilemakerImage = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.1.0';
+    const tilemakerImage = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.2.0';
     // Use built-in resources from tilemaker image (avoid DinD volume mount issues)
     // Resources are copied to /usr/src/app/resources/ during image build
     await runCommand('docker', [

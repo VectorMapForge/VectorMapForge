@@ -1,0 +1,45 @@
+# What desktop and server mode share. Not run on its own: every service here carries the
+# profile "use-a-mode-file", which only the mode files clear, so this file alone starts nothing
+# ("no service selected"). Run a mode instead:
+#   docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml up -d   # make desktop
+#   docker compose -f docker-compose.common.yml -f docker-compose.server.yml up -d    # make server
+# Versions are pinned to releases; see docs/dependencies.md.
+services:
+  tileserver:
+    image: ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5
+    container_name: vmf-tileserver
+    profiles: ["use-a-mode-file"]
+    expose:
+      - "8080"
+    volumes:
+      - osm_persistent_data:/data:ro
+    environment:
+      - RUST_LOG=info
+    command: ["./tileserver-rs", "/data"]
+    restart: unless-stopped
+
+  dashboard:
+    image: oven/bun:1.4.5-alpine
+    container_name: vmf-dashboard
+    profiles: ["use-a-mode-file"]
+    working_dir: /app
+    # Ports are only here: compose adds up the ports of every file, so a mode file must not list
+    # them again.
+    ports:
+      - "${PUBLIC_PORT:-8050}:3000"
+      - "127.0.0.1:${ADMIN_PORT:-8051}:3001"
+    volumes:
+      - ./manager:/app
+      - osm_persistent_data:/data
+    environment:
+      - NODE_ENV=production
+      - DATA_DIR=/data
+      - PUBLIC_PORT=3000
+      - ADMIN_PORT=3001
+      - TILESERVER_URL=http://tileserver:8080
+    restart: unless-stopped
+
+volumes:
+  osm_persistent_data:
+    name: osm_persistent_data
+    driver: local

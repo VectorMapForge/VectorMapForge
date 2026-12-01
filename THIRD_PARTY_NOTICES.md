@@ -5,7 +5,7 @@ This software uses the following open source components:
 ## Tilemaker
 
 - **Repository**: https://github.com/systemed/tilemaker
-- **Fork**: https://github.com/ppugend/tilemaker (v3.1.0)
+- **Version**: v3.2.0, built from https://github.com/systemed/tilemaker (`TILEMAKER_REPO` may name a fork)
 - **License**: WTFPL (Do What The F*** You Want To Public License)
 
 Tilemaker is used for generating vector tiles (MBTiles) from OpenStreetMap PBF data.

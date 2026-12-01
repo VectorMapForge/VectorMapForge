@@ -1,54 +1,34 @@
+# Desktop mode: builds tiles with Tilemaker and serves them. Used on top of the common file:
+#   docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml up -d   # make desktop
 services:
   tileserver:
-    image: ghcr.io/vinayakkulkarni/tileserver-rs:latest
-    container_name: vmf-tileserver
-    expose:
-      - "8080"
-    volumes:
-      - osm_persistent_data:/data:ro
-    environment:
-      - RUST_LOG=info
-    command: ["./tileserver-rs", "/data"]
-    restart: unless-stopped
+    profiles: !reset []
 
   tilemaker:
+    # Built straight from a pinned release tag, so `up` needs no clone first.
+    # .env may set TILEMAKER_VERSION (the tag), TILEMAKER_REPO (another fork of the same
+    # project), or TILEMAKER_CONTEXT (a local checkout such as ./tilemaker). See
+    # docs/dependencies.md.
     build:
-      context: ./tilemaker
+      context: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/systemed/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
       dockerfile: Dockerfile
-    image: tilemaker:local-v3.1.0
+    image: tilemaker:local-${TILEMAKER_VERSION:-v3.2.0}
     container_name: vmf-tilemaker-build
     entrypoint: ["echo", "Tilemaker image built successfully"]
 
   dashboard:
-    image: oven/bun:1.1-alpine
-    container_name: vmf-dashboard
-    working_dir: /app
-    ports:
-      - "${PUBLIC_PORT:-8050}:3000"
-      - "127.0.0.1:${ADMIN_PORT:-8051}:3001"
+    profiles: !reset []
+    # The dashboard starts Tilemaker through the host's Docker for builds.
     volumes:
-      - ./manager:/app
-      - osm_persistent_data:/data
       - osm_build_temp:/tmp
       - /var/run/docker.sock:/var/run/docker.sock
-      - ./tilemaker/resources:/tilemaker-resources:ro
     environment:
-      - NODE_ENV=production
-      - DATA_DIR=/data
       - TEMP_DIR=/tmp
-      - PUBLIC_PORT=3000
-      - ADMIN_PORT=3001
-      - TILESERVER_URL=http://tileserver:8080
       - BUILD_DISABLED=false
-      - TILEMAKER_IMAGE=tilemaker:local-v3.1.0
-      - TILEMAKER_RESOURCES=./tilemaker/resources
+      - TILEMAKER_IMAGE=tilemaker:local-${TILEMAKER_VERSION:-v3.2.0}
     command: sh -c "apk add --no-cache docker-cli curl tar unzip && bun install && bun server.js"
-    restart: unless-stopped
 
 volumes:
-  osm_persistent_data:
-    name: osm_persistent_data
-    driver: local
   osm_build_temp:
     name: osm_build_temp
     driver: local
