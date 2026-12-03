@@ -94,7 +94,8 @@ open http://localhost:8051  # macOS
 # 3. Build tiles (Search "monaco" → Download/Build)
 ```
 
-**Requirements:** Docker Desktop (Docker Compose 2.24 or later), 4GB RAM, 10GB disk
+**Requirements:** Docker Desktop (Docker Compose 2.24 or later), 4GB RAM, 10GB disk (the first
+build downloads about 910 MB of coastline data, kept for later builds)
 
 ### Server — Serve Pre-built Tiles
 
@@ -140,6 +141,43 @@ The `/data/global/{z}/{x}/{y}.pbf` endpoint automatically serves the best availa
 - Falls back to global.mbtiles if no specific region has the tile
 - Finds the regions covering a tile from a cached bounds index (one cheap check per region)
 
+### Map Data Sources
+
+The dashboard searches three free sources of OpenStreetMap extracts (ODbL, commercial use
+allowed with attribution, see [Data Attribution](#data-attribution)):
+
+| Source | Regions | Notes |
+|--------|---------|-------|
+| [Geofabrik](https://download.geofabrik.de/) | continents, countries, provinces | default |
+| [BBBike](https://download.bbbike.org/osm/bbbike/) | about 240 cities | |
+| [OpenStreetMap France](https://download.openstreetmap.fr/extracts/) | about 1,200 regions, finest in Europe | no South Korea; built with `--bbox` and `--skip-integrity` (see [dependencies.md](docs/dependencies.md#openstreetmap-france-extracts)) |
+
+Before a build, search results show the **download size** of each extract and an **estimate of
+the map size**; the build dialog adds the space the build needs and the space Docker has free.
+The estimate comes from the regions already built (map size / download size), or 0.7–1.1× before
+there are two of them.
+
+### World Basemap and Sea
+
+- **World basemap:** under the built regions, every style draws oceans, country borders and
+  country names from [Natural Earth](https://www.naturalearthdata.com/) 1:50m (public domain),
+  so the map is not blank around them. The files are in the repository
+  (`manager/public/basemap/`, 1.4 MB, made by `scripts/build-basemap.py`), so nothing is
+  fetched, in either mode. It is coarse, so it fades out as you zoom in (names by z7, borders
+  z7–10, sea z9–12) and the regions' own data takes over.
+- **Sea:** OSM has coastlines but no sea polygons. On the first build, desktop mode downloads
+  the [water polygons](https://osmdata.openstreetmap.de/data/water-polygons.html) made from
+  them (about 910 MB, 1.2 GB unpacked, OSM data, ODbL) into `sources/coastline` and keeps them
+  for every later build. Each region then carries its own exact sea, and the basemap's coarse
+  sea is hidden over it.
+  - It adds about 10% to a coastal region (South Korea 302 → 336 MB) and almost nothing
+    inland.
+  - The server never needs the water polygons: an exported region already holds its sea.
+  - **🗑 Clear Build Cache** in the dashboard deletes them; the next build fetches them again.
+  - If they cannot be had, a build goes on without the sea.
+  - A region built before this has no sea of its own and still shows the coarse one: build
+    it again.
+
 ## Data Management
 
 ### Understanding Storage
@@ -148,7 +186,7 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 
 | Volume | Purpose | Persist? |
 |--------|---------|----------|
-| `osm_persistent_data` | MBTiles, `db.json`, source lists, Tilemaker's shapefile cache (`sources/`), styles and fonts; a region's PBF only while it builds | ✅ Yes |
+| `osm_persistent_data` | MBTiles, `db.json`, source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
 | `osm_build_temp` | Tilemaker's working files during a build (desktop mode only) | Kept, but safe to delete |
 
 **Why volumes?**
@@ -207,7 +245,8 @@ All endpoints accessible publicly (or from Tauri app, browser, etc.):
 | GET | `/styles/{id}/style.json` | Map style JSON (`global` for all regions) |
 | GET | `/fonts/{fontstack}/{range}.pbf` | Font glyphs |
 | GET | `/sprites/*` | Style sprites |
-| GET | `/viewer.html` | Web map viewer (`/` itself is not served) |
+| GET | `/basemap/*.geojson` | World basemap (oceans, borders, country names; `coverage.geojson`: where regions carry their own sea) |
+| GET | `/viewer.html` | Web map viewer (`/` itself is not served); fits the region's data unless the URL gives a position |
 
 Other `/data/*` requests are passed to tileserver-rs.
 
@@ -237,10 +276,11 @@ Management endpoints (not exposed to public):
 | GET | `/api/health` | Dashboard health |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
-| GET | `/api/regions` | Regions list with status (`?source=geofabrik`) |
+| GET | `/api/regions` | Regions list with status (`?source=geofabrik`, `bbbike` or `osmfr`) |
 | GET | `/api/tiles` | Loaded MBTiles files |
 | POST | `/api/refresh-source` | Fetch a source's region list again (`{"source":"geofabrik"}`) |
 | POST | `/api/check-updates` | Compare built regions with the source's current MD5 |
+| POST | `/api/sizes` | Download size of extracts, map size ratio and free space (`{"items":[{"id":"monaco","source":"geofabrik"}]}`, up to 100) |
 | POST | `/api/update` | **Start build job** (`{"regionId":"monaco","source":"geofabrik"}`; desktop only, 403 in server mode; answers at once, progress in `/api/status`) |
 | GET | `/api/status` | Current build status |
 | POST | `/api/cancel` | Cancel running build |
@@ -249,7 +289,8 @@ Management endpoints (not exposed to public):
 | POST | `/api/import-files` | Import `db.json` and `.mbtiles` files (`dbJson`, `mbtiles`) |
 | POST | `/api/regenerate-styles` | Regenerate all style JSON files |
 | POST | `/api/remove` | Remove region (`{"regionId":"..."}`) |
-| DELETE | `/api/build-cache` | Delete Tilemaker's cached shapefiles (re-downloaded on the next build) |
+| GET | `/api/build-cache` | Size of the coastline data kept for builds (`coastlineBytes`) |
+| DELETE | `/api/build-cache` | Delete the coastline data (downloaded again on the next build) |
 
 JSON bodies need `Content-Type: application/json`.
 
@@ -449,7 +490,13 @@ Other platforms (Linux, Windows, ARM64) should work but have not been explicitly
 
 ## Data Attribution
 
-Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL)
+Map data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright) (ODbL), from
+whichever source it is downloaded (Geofabrik, BBBike, OpenStreetMap France); the sea is made from
+OSM coastlines by [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/). Show this
+attribution wherever the map is shown.
+
+World basemap: [Natural Earth](https://www.naturalearthdata.com/) (public domain, no attribution
+required)
 
 Tile schema based on [OpenMapTiles](https://openmaptiles.org/)
 
@@ -460,6 +507,7 @@ This project uses open source components:
 - **Tilemaker** (built in desktop mode): WTFPL
 - **tileserver-rs**: MIT License
 - **OpenMapTiles schema**: BSD-3-Clause
+- **Natural Earth** (world basemap): public domain
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
 
