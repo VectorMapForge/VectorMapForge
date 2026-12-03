@@ -14,6 +14,8 @@ code. Checked against each project's latest release on 2026-12-01.
 | multer | `2.5.0` | same | npm |
 | http-proxy-middleware | `4.2.2` | same | npm |
 | adm-zip | `0.6.1` | same | npm |
+| Natural Earth | `v5.1.2` (1:50m) | `NE_VERSION` in `scripts/build-basemap.py`; output kept in `manager/public/basemap/` | [nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector/releases), public domain |
+| Water polygons | latest (updated daily) | `COASTLINE_URL` in `manager/server.js` | [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html), `water-polygons-split-4326.zip`, ODbL |
 
 `package.json` names exact versions (no `^`), and `bun.lock` records the whole tree, so
 `bun install` at container start installs the same packages every time.
@@ -110,6 +112,43 @@ git) when changing Tilemaker itself.
 The image is named after the version (`tilemaker:local-v3.2.0`): the dashboard starts that
 image for builds (`TILEMAKER_IMAGE`, set from `TILEMAKER_VERSION` in the desktop compose file),
 and a new version gets a new image instead of replacing the old one.
+
+## Data that is not code
+
+These are not mirrored, for different reasons:
+
+- **Natural Earth (world basemap).** The output files are in this repository
+  (`manager/public/basemap/`, 1.4 MB): that is the kept copy, and nothing is fetched at run
+  time. GitHub is needed only to make them again with `python3 scripts/build-basemap.py`, for
+  example for a new `NE_VERSION`. The script keeps only what the style uses and rounds
+  coordinates to 3 decimals (about 100 m, finer than 1:50m).
+- **Water polygons (the sea).** Made again every day from OSM, as the OSM extracts are, so
+  there is no version to pin. Desktop mode fetches them on the first build into
+  `sources/coastline` and keeps them; if the site cannot be reached, a build goes on without
+  the sea (`[sources] coastline: not available`), and the next build tries again. Tilemaker's
+  config reads them as `coastline/water_polygons.shp`, relative to its working directory, so
+  the build runs Tilemaker with `-w /data/sources`. The 24 MB simplified file is not an
+  option: it is for zoom 9 and below and in another projection (3857).
+- **OSM extracts** (Geofabrik, BBBike, OpenStreetMap France) are the data being built: always
+  the latest, compared by MD5 for updates.
+
+The other shapefiles in Tilemaker's config (Natural Earth 10m urban areas, ice shelves,
+glaciers, for zoom 0–9) are not provided; Tilemaker logs "Unable to open" for them and builds
+without them.
+
+### OpenStreetMap France extracts
+
+`download.openstreetmap.fr/extracts/` has no index file, so the region list is made by reading
+its directory listings (about 1,200 regions, 20 seconds, then cached like the other lists). Its
+extracts differ from Geofabrik's in two ways the build allows for, for this source only:
+
+- **No bounding box in the PBF header.** Tilemaker reads shapefiles (the sea) only with one,
+  and fails with "Can't read shapefiles unless a bounding box is provided". The box is taken
+  from the region's `.poly` file (`polygons/<path>.poly`) and given as `--bbox`.
+- **Ways cut at the boundary keep nodes outside it.** Tilemaker stops at "Could not find node
+  with id"; `--skip-integrity` lets it go on.
+
+Updates compare `<name>.osm.pbf.md5`, which it publishes next to each extract.
 
 ## Updating a dependency
 
