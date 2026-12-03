@@ -21,6 +21,13 @@ const DB_PATH         = path.join(DATA_DIR, 'db.json');
 const TILESERVER_ROOT = path.join(DATA_DIR, 'tileserver');
 // Release tags of the style and fonts fetched on first start (see docs/dependencies.md).
 const OSM_BRIGHT_VERSION = 'v1.11';
+const FONTS_VERSION = 'v2.0';
+// Each is fetched from the VectorMapForge organization's mirror first, then from upstream.
+const SOURCE_OWNERS = ['VectorMapForge', 'openmaptiles'];
+// SHA-256 of what a pinned version must contain. A source whose file differs (a moved or
+// replaced tag) is skipped. A version not listed here is installed unchecked, with a warning.
+const STYLE_JSON_SHA256 = { 'v1.11': 'b8c4d676640b105e089f2606f2bbc5558932c5efcb9527401d8b31a43cfbddc7' };
+const FONTS_ZIP_SHA256  = { 'v2.0': 'd117316544b43a5dde7ee761b36e17701e9f85574e181d76a74814240fdbaf34' };
 
 const upload = multer({ dest: '/tmp/uploads/' });
 
@@ -382,13 +389,78 @@ function sh(cmd) {
   );
 }
 
+// Why a file does not match its pinned checksum, or null when it does (or nothing is pinned).
+function checksumProblem(what, file, expected) {
+  if (!fs.existsSync(file)) return `${path.basename(file)} is missing`;
+  if (!expected) {
+    console.warn(`[sources] ${what}: no checksum pinned for this version, installed unchecked`);
+    return null;
+  }
+  const actual = require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  return actual === expected ? null : `checksum ${actual.slice(0, 12)}… is not the pinned ${expected.slice(0, 12)}…`;
+}
+
+// Downloads from each URL in turn and keeps the first file that `check` accepts (it returns a
+// problem, or null). Logs where the file came from (docs/dependencies.md).
+async function fetchFirst(what, urls, dest, check) {
+  for (const url of urls) {
+    try {
+      await sh(`curl -fsSL --connect-timeout 15 --retry 2 "${url}" -o "${dest}"`);
+    } catch {
+      console.warn(`[sources] ${what}: not available from ${url}, trying the next source`);
+      continue;
+    }
+    const problem = await check(dest);
+    if (!problem) {
+      console.log(`[sources] ${what}: fetched from ${url}`);
+      return;
+    }
+    console.warn(`[sources] ${what}: ${problem} at ${url}, trying the next source`);
+  }
+  throw new Error(`${what}: no source had it (${urls.join(', ')})`);
+}
+
+// Logs which images this start uses: tileserver-rs as compose resolved it, and the source
+// recorded in the Tilemaker image when it was built.
+function logImageSources() {
+  console.log(`[sources] tileserver-rs image: ${process.env.TILESERVER_IMAGE || 'not passed in (TILESERVER_IMAGE)'}`);
+  if (process.env.BUILD_DISABLED === 'true') return;
+  const image = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.2.0';
+  let out = '';
+  const proc = spawn('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image]);
+  proc.stdout.on('data', d => { out += d; });
+  proc.on('error', () => console.warn(`[sources] tilemaker image ${image}: docker CLI not available`));
+  proc.on('close', code => {
+    if (code !== 0) return console.warn(`[sources] tilemaker image ${image}: not built yet`);
+    let source;
+    try { source = JSON.parse(out)?.['org.vectormapforge.source']; } catch {}
+    console.log(`[sources] tilemaker image ${image}: built from ${source || 'a source not recorded (built before source labels)'}`);
+  });
+}
+
 async function provisionStyles() {
   const brightDir = path.join(TILESERVER_ROOT, 'styles/osm-bright');
-  if (fs.existsSync(path.join(brightDir, 'style.json'))) return;
+  const what = `osm-bright style ${OSM_BRIGHT_VERSION}`;
+  if (fs.existsSync(path.join(brightDir, 'style.json'))) {
+    console.log(`[sources] osm-bright style: already in the data volume, nothing fetched`);
+    return;
+  }
   console.log('Provisioning osm-bright style...');
-  fs.mkdirSync(brightDir, { recursive: true });
   // Pinned to a release, so every install gets the same style (see docs/dependencies.md).
-  await sh(`curl -sL https://github.com/openmaptiles/osm-bright-gl-style/archive/refs/tags/${OSM_BRIGHT_VERSION}.tar.gz | tar -xz -C "${brightDir}" --strip-components=1`);
+  // Unpacked aside first: style.json is checked before anything reaches the data volume.
+  const unpacked = '/tmp/osm-bright';
+  await fetchFirst(what, SOURCE_OWNERS.map(owner =>
+    `https://github.com/${owner}/osm-bright-gl-style/archive/refs/tags/${OSM_BRIGHT_VERSION}.tar.gz`),
+    '/tmp/osm-bright.tar.gz', async file => {
+      fs.rmSync(unpacked, { recursive: true, force: true });
+      fs.mkdirSync(unpacked, { recursive: true });
+      try { await sh(`tar -xzf "${file}" -C "${unpacked}" --strip-components=1`); }
+      catch { return 'not a readable archive'; }
+      return checksumProblem(what, path.join(unpacked, 'style.json'), STYLE_JSON_SHA256[OSM_BRIGHT_VERSION]);
+    });
+  fs.mkdirSync(brightDir, { recursive: true });
+  // cp, not rename: /tmp can be another volume than the data.
+  await sh(`cp -R "${unpacked}/." "${brightDir}/" && rm -rf "${unpacked}" /tmp/osm-bright.tar.gz`);
   const styleJson = JSON.parse(fs.readFileSync(path.join(brightDir, 'style.json'), 'utf8'));
   styleJson.glyphs = '{fontstack}/{range}.pbf';
   if (styleJson.sources?.openmaptiles) styleJson.sources.openmaptiles.url = 'mbtiles://openmaptiles';
@@ -398,10 +470,34 @@ async function provisionStyles() {
 
 async function provisionFonts() {
   const fontFile = path.join(TILESERVER_ROOT, 'fonts/Noto Sans Regular/0-255.pbf');
-  if (fs.existsSync(fontFile) && fs.statSync(fontFile).size >= 1000) return;
+  if (fs.existsSync(fontFile) && fs.statSync(fontFile).size >= 1000) {
+    console.log(`[sources] Noto Sans fonts: already in the data volume, nothing fetched`);
+    return;
+  }
   console.log('Provisioning Noto Sans fonts...');
-  await sh(`curl -sL https://github.com/openmaptiles/fonts/releases/download/v2.0/noto-sans.zip -o /tmp/noto-sans.zip && unzip -o /tmp/noto-sans.zip -d "${TILESERVER_ROOT}/fonts/" && rm /tmp/noto-sans.zip`);
+  const what = `Noto Sans fonts ${FONTS_VERSION}`;
+  await fetchFirst(what, SOURCE_OWNERS.map(owner =>
+    `https://github.com/${owner}/fonts/releases/download/${FONTS_VERSION}/noto-sans.zip`),
+    '/tmp/noto-sans.zip', file => checksumProblem(what, file, FONTS_ZIP_SHA256[FONTS_VERSION]));
+  await sh(`unzip -o /tmp/noto-sans.zip -d "${TILESERVER_ROOT}/fonts/" && rm /tmp/noto-sans.zip`);
   console.log('Fonts provisioned.');
+}
+
+// The Docker volume mounted at `dir` in this container, so the Tilemaker container gets the
+// same one: a renamed or test volume included, not always the default name. Falls back to
+// `fallback` when Docker cannot tell (HOSTNAME is the container id under Docker).
+function ownVolume(dir, fallback) {
+  return new Promise(resolve => {
+    let out = '';
+    const proc = spawn('docker', ['inspect', '--format', '{{json .Mounts}}', process.env.HOSTNAME || '']);
+    proc.stdout.on('data', d => { out += d; });
+    proc.on('error', () => resolve(fallback));
+    proc.on('close', code => {
+      let mount;
+      try { mount = code === 0 && JSON.parse(out).find(m => m.Type === 'volume' && m.Destination === dir); } catch {}
+      resolve(mount?.Name || fallback);
+    });
+  });
 }
 
 // ── Build helpers ─────────────────────────────────────────────────────────────
@@ -427,9 +523,18 @@ function downloadFile(url, dest, onProgress) {
     const file = fs.createWriteStream(dest);
     const get = url.startsWith('https') ? https.get : http.get;
     const request = get(url, (res) => {
-      if (res.statusCode === 301 || res.statusCode === 302) {
+      // Every redirect kind: Geofabrik answers 307 (to the dated file), which was saved as an
+      // empty PBF when only 301/302 were followed.
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
         file.close();
-        return resolve(downloadFile(res.headers.location, dest, onProgress));
+        return resolve(downloadFile(new URL(res.headers.location, url).toString(), dest, onProgress));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        file.close();
+        fs.unlink(dest, () => {});
+        return reject(new Error(`Download failed: HTTP ${res.statusCode} for ${url}`));
       }
       const total = parseInt(res.headers['content-length'], 10);
       let downloaded = 0, lastPercent = -1;
@@ -946,13 +1051,17 @@ adminApp.post('/api/update', async (req, res) => {
 
     currentTask.status = 'Building vectors...';
     const tilemakerImage = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.2.0';
+    const dataVolume = await ownVolume(DATA_DIR, 'osm_persistent_data');
+    const tempVolume = await ownVolume(TEMP_DIR, 'osm_build_temp');
+    console.log(`[build] Tilemaker: ${tilemakerImage}, volumes ${dataVolume} and ${tempVolume}`);
+    log(`Tilemaker: ${tilemakerImage}, volumes ${dataVolume} and ${tempVolume}`);
     // Use built-in resources from tilemaker image (avoid DinD volume mount issues)
     // Resources are copied to /usr/src/app/resources/ during image build
     await runCommand('docker', [
       'run', '--rm',
       '--entrypoint', '/usr/src/app/tilemaker',
-      '-v', `osm_persistent_data:${DATA_DIR}`,
-      '-v', `osm_build_temp:${TEMP_DIR}`,
+      '-v', `${dataVolume}:${DATA_DIR}`,
+      '-v', `${tempVolume}:${TEMP_DIR}`,
       tilemakerImage,
       `--input=${pbfPath}`,
       `--output=${tmpMbtilesPath}`,
@@ -997,6 +1106,7 @@ adminApp.post('/api/update', async (req, res) => {
 // ── Start ─────────────────────────────────────────────────────────────────────
 bootstrap();
 async function start() {
+  logImageSources();
   await Promise.all([
     provisionStyles().catch(e => console.error('Style provisioning failed:', e.message)),
     provisionFonts().catch(e => console.error('Font provisioning failed:', e.message)),

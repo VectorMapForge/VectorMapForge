@@ -5,14 +5,17 @@
 COMMON  := -f docker-compose.common.yml
 DESKTOP := $(COMMON) -f docker-compose.desktop.yml
 SERVER  := $(COMMON) -f docker-compose.server.yml
+# Picks the mirror or upstream for Tilemaker and tileserver-rs and prints the choice
+# (docs/dependencies.md), then runs the compose command.
+SOURCES := sh scripts/resolve-sources.sh
 
 # 데스크탑 모드: tilemaker 빌드 + 타일 서빙 (개발/빌드용)
 desktop:
-	docker compose $(DESKTOP) up -d
+	$(SOURCES) desktop docker compose $(DESKTOP) up -d
 
 # 서버 모드: 타일 서빙만 (tilemaker 없음, 프로덕션용)
 server:
-	docker compose $(SERVER) up -d
+	$(SOURCES) server docker compose $(SERVER) up -d
 
 # 모든 서비스 정지
 down:
@@ -36,14 +39,14 @@ logs:
 
 # tilemaker 이미지 다시 빌드 (버전을 바꿨거나 로컬 소스로 빌드할 때)
 build-tilemaker:
-	docker compose $(DESKTOP) build tilemaker
+	$(SOURCES) desktop docker compose $(DESKTOP) build tilemaker
 
 # 각 모드가 실제로 쓰는 설정 (두 파일을 합친 결과)
 config-desktop:
-	docker compose $(DESKTOP) config
+	$(SOURCES) desktop docker compose $(DESKTOP) config
 
 config-server:
-	docker compose $(SERVER) config
+	$(SOURCES) server docker compose $(SERVER) config
 
 # 상태 확인
 status:

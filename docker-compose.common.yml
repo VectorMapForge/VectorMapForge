@@ -6,7 +6,10 @@
 # Versions are pinned to releases; see docs/dependencies.md.
 services:
   tileserver:
-    image: ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5
+    # The organization's copy of ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5, pinned by digest
+    # so only that image runs. `make` falls back to upstream (same digest) if the copy is gone:
+    # scripts/resolve-sources.sh, docs/dependencies.md. The same default is in dashboard below.
+    image: ${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.41.5@sha256:aa2e33530242f5a5c18b34a15dcfc9537b6330ba9ad1606f68a496203b129251}
     container_name: vmf-tileserver
     profiles: ["use-a-mode-file"]
     expose:
@@ -37,6 +40,8 @@ services:
       - PUBLIC_PORT=3000
       - ADMIN_PORT=3001
       - TILESERVER_URL=http://tileserver:8080
+      # Only logged at start, to show which image tileserver runs.
+      - TILESERVER_IMAGE=${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.41.5@sha256:aa2e33530242f5a5c18b34a15dcfc9537b6330ba9ad1606f68a496203b129251}
     restart: unless-stopped
 
 volumes:

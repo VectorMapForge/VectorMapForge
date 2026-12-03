@@ -81,7 +81,7 @@ anything on purpose. See [Docker Compose Files](#docker-compose-files).
 
 ```bash
 # 1. Clone and start
-git clone https://github.com/ppugend/VectorMapForge.git
+git clone https://github.com/VectorMapForge/VectorMapForge.git
 cd VectorMapForge
 make desktop              # macOS/Linux
 # mingw32-make desktop   # Windows (Git Bash/MinGW)
@@ -278,7 +278,7 @@ PUBLIC_URL=https://tiles.example.com
 
 # Desktop mode: which Tilemaker to build (see docs/dependencies.md)
 TILEMAKER_VERSION=v3.2.0                                # release tag
-TILEMAKER_REPO=https://github.com/systemed/tilemaker.git # or a fork of it
+TILEMAKER_REPO=https://github.com/VectorMapForge/tilemaker.git # or another fork
 TILEMAKER_CONTEXT=./tilemaker                           # or a local checkout instead
 ```
 
@@ -322,7 +322,8 @@ open http://localhost:8053   # the dashboard on its new port
 VectorMapForge uses [Tilemaker](https://github.com/systemed/tilemaker) (C++) for vector tile generation instead of Planetiler (Java) for lower memory footprint and faster builds.
 
 Desktop mode builds the Tilemaker image by itself from a pinned release tag, so there is
-nothing to clone first:
+nothing to clone first. `make` takes it from the VectorMapForge mirror, or from upstream if the
+mirror is gone, and prints which ([docs/dependencies.md](docs/dependencies.md#mirrors-in-the-vectormapforge-organization)):
 
 ```bash
 make desktop   # docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml up -d
@@ -332,7 +333,7 @@ make desktop   # docker compose -f docker-compose.common.yml -f docker-compose.d
 # docker-compose.desktop.yml
 tilemaker:
   build:
-    context: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/systemed/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
+    context: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/VectorMapForge/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
   image: tilemaker:local-${TILEMAKER_VERSION:-v3.2.0}
 ```
 
@@ -349,7 +350,7 @@ make desktop
 **Building a local checkout** (to change Tilemaker itself):
 
 ```bash
-git clone --branch v3.2.0 https://github.com/systemed/tilemaker.git   # the pinned tag; the tilemaker/ folder is ignored by git
+git clone --branch v3.2.0 https://github.com/VectorMapForge/tilemaker.git   # the pinned tag; the tilemaker/ folder is ignored by git
 echo "TILEMAKER_CONTEXT=./tilemaker" >> .env
 make build-tilemaker
 ```
