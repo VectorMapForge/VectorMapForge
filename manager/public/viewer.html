@@ -28,15 +28,18 @@
         const styleRes = await fetch(styleUrl);
         const style = await styleRes.json();
 
-        // Resolve default center/zoom from TileJSON if not provided in URL params
-        let defaultLng = 0, defaultLat = 0, defaultZoom = 2;
+        // Without a position in the URL, the view fits the data's extent from TileJSON (the
+        // server gives where tiles exist, not the region's boundary with its sea).
+        let defaultLng = 0, defaultLat = 0, defaultZoom = 2, dataBounds = null;
         try {
             const srcUrl = Object.values(style.sources || {})[0]?.url;
             if (srcUrl) {
                 const tj = await fetch(srcUrl).then(r => r.json());
                 if (tj.center) { [defaultLng, defaultLat, defaultZoom] = tj.center; }
+                if (Array.isArray(tj.bounds) && tj.bounds.length === 4) dataBounds = tj.bounds;
             }
         } catch (_) {}
+        const hasPosition = ['z', 'x', 'y', 'lat', 'lng', 'lon', 'zoom'].some(k => p.has(k));
 
         // ZXY tile coordinate → center lat/lng (tile center point)
         function zxyToLatLng(z, x, y) {
@@ -63,6 +66,8 @@
             style: style,
             center: [lng, lat],
             zoom: zoom,
+            // bounds, when set, replaces center and zoom: the whole region on screen.
+            ...(!hasPosition && dataBounds ? { bounds: dataBounds, fitBoundsOptions: { padding: 40, maxZoom: 16 } } : {}),
             attributionControl: { compact: true, customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors' }
         });
 

@@ -227,6 +227,62 @@ function loadRegionBoundsIndex() {
   console.log(`Loaded bounds for ${regionBoundsIndex.size} regions`);
 }
 
+// Where a region really has data: the extent of its tiles at the deepest zoom. A region's
+// recorded bounds come from its extract's boundary, which can take in a lot of sea (Monaco's
+// territorial waters put the middle of its box in the sea); there are no tiles there. Used for
+// TileJSON bounds and center, so a viewer fits the land. Cached until the file changes.
+const dataBoundsCache = new Map();
+function dataBounds(id) {
+  const file = path.join(DATA_DIR, 'mbtiles', `${id}.mbtiles`);
+  let key;
+  try { key = `${id}:${fs.statSync(file).mtimeMs}`; } catch { return null; }
+  if (dataBoundsCache.has(key)) return dataBoundsCache.get(key);
+  let bounds = null;
+  try {
+    const mdb = getMbtilesDb(id);
+    const z = mdb?.query('SELECT MAX(zoom_level) AS z FROM tiles').get()?.z;
+    if (z != null) {
+      const r = mdb.query(`SELECT MIN(tile_column) AS x0, MAX(tile_column) AS x1,
+        MIN(tile_row) AS r0, MAX(tile_row) AS r1 FROM tiles WHERE zoom_level = ?`).get(z);
+      const n = 2 ** z;
+      // MBTiles rows count from the bottom (TMS); XYZ rows from the top.
+      bounds = [
+        (r.x0 / n) * 360 - 180, tileYToLat(n - r.r0, n),
+        ((r.x1 + 1) / n) * 360 - 180, tileYToLat(n - 1 - r.r1, n),
+      ].map(v => +v.toFixed(6));
+    }
+  } catch (e) {
+    console.warn(`Failed to read the data extent of ${id}:`, e.message);
+  }
+  for (const k of dataBoundsCache.keys()) if (k.startsWith(`${id}:`)) dataBoundsCache.delete(k);
+  dataBoundsCache.set(key, bounds);
+  return bounds;
+}
+
+// The union of every region's data extent, for the merged global source.
+function globalDataBounds() {
+  const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
+  const all = (fs.existsSync(mbtilesDir) ? fs.readdirSync(mbtilesDir) : [])
+    .filter(f => f.endsWith('.mbtiles') && f !== 'global.mbtiles')
+    .map(f => dataBounds(f.replace('.mbtiles', '')))
+    .filter(Boolean);
+  if (!all.length) return null;
+  return [
+    Math.min(...all.map(b => b[0])), Math.min(...all.map(b => b[1])),
+    Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3])),
+  ];
+}
+
+// TileJSON bounds and center from a data extent, else the given fallbacks. The center's zoom
+// roughly fits the extent; viewer.html fits the bounds exactly.
+function extentFields(bounds, fallbackBounds, fallbackCenter) {
+  if (!bounds) return { bounds: fallbackBounds, center: fallbackCenter };
+  const [w, s, e, n] = bounds;
+  const span = Math.max(e - w, (n - s) * 1.5, 1e-6);
+  const zoom = Math.max(0, Math.min(14, Math.floor(Math.log2(360 / span))));
+  return { bounds, center: [+((w + e) / 2).toFixed(6), +((s + n) / 2).toFixed(6), zoom] };
+}
+
 function invalidateRegionBoundsIndex() {
   regionBoundsLoaded = false;
   regionBoundsIndex.clear();
@@ -586,8 +642,7 @@ publicApp.get('/data/global.json', (req, res) => {
     minzoom: 0,
     maxzoom: 14,
     format: 'pbf',
-    bounds: [-180, -85, 180, 85],
-    center: [0, 0, 2],
+    ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
     attribution: '© OpenStreetMap contributors',
   });
 });
@@ -650,8 +705,9 @@ publicApp.get('/data/:id.json', (req, res) => {
       maxzoom:     parseInt(meta.maxzoom) || 14,
       format:      meta.format || 'pbf',
       tiles:       [`${origin}/data/${req.params.id}/{z}/{x}/{y}.pbf`],
-      bounds:      meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
-      center:      meta.center ? meta.center.split(',').map(Number) : [0, 0, 2],
+      ...extentFields(dataBounds(req.params.id),
+        meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
+        meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
       attribution: meta.attribution || '',
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -712,8 +768,7 @@ publicApp.get('/data.json', (req, res) => {
     attribution: '© OpenStreetMap contributors',
     minzoom: 0,
     maxzoom: 14,
-    bounds: [-180, -85, 180, 85],
-    center: [0, 0, 2]
+    ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
   });
   
   const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
@@ -735,8 +790,9 @@ publicApp.get('/data.json', (req, res) => {
           attribution: meta.attribution || '© OpenStreetMap contributors',
           minzoom: parseInt(meta.minzoom) || 0,
           maxzoom: parseInt(meta.maxzoom) || 14,
-          bounds: meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
-          center: meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]
+          ...extentFields(dataBounds(id),
+            meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
+            meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
         });
       } catch (e) {}
     }
