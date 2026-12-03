@@ -21,6 +21,13 @@ const DB_PATH         = path.join(DATA_DIR, 'db.json');
 const TILESERVER_ROOT = path.join(DATA_DIR, 'tileserver');
 // Release tags of the style and fonts fetched on first start (see docs/dependencies.md).
 const OSM_BRIGHT_VERSION = 'v1.11';
+const FONTS_VERSION = 'v2.0';
+// Each is fetched from the VectorMapForge organization's mirror first, then from upstream.
+const SOURCE_OWNERS = ['VectorMapForge', 'openmaptiles'];
+// SHA-256 of what a pinned version must contain. A source whose file differs (a moved or
+// replaced tag) is skipped. A version not listed here is installed unchecked, with a warning.
+const STYLE_JSON_SHA256 = { 'v1.11': 'b8c4d676640b105e089f2606f2bbc5558932c5efcb9527401d8b31a43cfbddc7' };
+const FONTS_ZIP_SHA256  = { 'v2.0': 'd117316544b43a5dde7ee761b36e17701e9f85574e181d76a74814240fdbaf34' };
 
 const upload = multer({ dest: '/tmp/uploads/' });
 
@@ -100,6 +107,44 @@ async function fetchBBBikeIndex() {
   return regions;
 }
 
+// OpenStreetMap France publishes no index, only directory listings: walk them. Each
+// `<name>.osm.pbf.md5` in a directory is one region (its PBF is `<name>-latest.osm.pbf`).
+// Skipped: merge/ (combined files) and seas/ (sea areas).
+const OSMFR_BASE = 'https://download.openstreetmap.fr/extracts';
+async function fetchOsmFrIndex() {
+  const regions = [];
+  const queue = [''];
+  const seen = new Set();
+  const listDir = async dir => {
+    const html = await fetchText(`${OSMFR_BASE}/${dir}`);
+    for (const [, href] of html.matchAll(/href="([^"?#]+)"/g)) {
+      if (href.startsWith('/') || href.startsWith('..') || href.includes('://')) continue;
+      if (href.endsWith('/')) {
+        const sub = dir + href;
+        if (/^(merge|seas)\//.test(sub) || href === 'seas/' || seen.has(sub)) continue;
+        seen.add(sub); queue.push(sub);
+      } else if (href.endsWith('.osm.pbf.md5')) {
+        const name = href.slice(0, -'.osm.pbf.md5'.length);
+        const pathId = (dir + name).replace(/\//g, '--');
+        regions.push({
+          id: pathId,
+          name: name.split(/[_-]/).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ')
+            + (dir ? ` (${dir.replace(/\/$/, '').split('/').join(' / ')})` : ''),
+          url: `${OSMFR_BASE}/${dir}${name}-latest.osm.pbf`,
+          parent: dir ? dir.replace(/\/$/, '').replace(/\//g, '--') : null,
+          center: null,
+        });
+      }
+    }
+  };
+  // A few directories at a time, to be gentle with the server.
+  while (queue.length) {
+    const batch = queue.splice(0, 6);
+    await Promise.all(batch.map(d => listDir(d).catch(e => console.warn(`osmfr: ${d}: ${e.message}`))));
+  }
+  return regions.sort((a, b) => a.id.localeCompare(b.id));
+}
+
 const SOURCES = [
   {
     id: 'geofabrik',
@@ -141,6 +186,40 @@ const SOURCES = [
       const text = await fetchText(`${dir}/CHECKSUM.txt`);
       const line = text.split('\n').find(l => /\.osm\.pbf\s*$/.test(l.trim()));
       return line ? line.trim().split(/\s+/)[0] : null;
+    },
+  },
+  {
+    id: 'osmfr',
+    name: 'OpenStreetMap France',
+    desc: 'Country & regional extracts, detailed for France and some countries',
+    canonicalBase: OSMFR_BASE,
+    mirrors: [
+      { id: 'official', name: 'Official (download.openstreetmap.fr)' },
+      { id: 'custom',   name: 'Custom URL...' },
+    ],
+    cacheFile: () => path.join(DATA_DIR, 'osmfr-index.json'),
+    fetch: fetchOsmFrIndex,
+    mirrorUrl(region, mirrorBase) {
+      return region.url.replace(this.canonicalBase, mirrorBase || this.canonicalBase);
+    },
+    // Its extracts cut ways at the boundary, leaving references to nodes outside the file;
+    // Tilemaker stops on those unless told to skip them.
+    tilemakerArgs: ['--skip-integrity'],
+    // Its PBFs have no bounding box in the header, and Tilemaker cannot read its shapefile
+    // layers without one: take it from the region's boundary in polygons/ (same path, .poly).
+    async bbox(region) {
+      const polyUrl = region.url.replace(`${OSMFR_BASE}/`, 'https://download.openstreetmap.fr/polygons/')
+        .replace(/-latest\.osm\.pbf$/, '.poly');
+      const pts = [...(await fetchText(polyUrl)).matchAll(/^\s+(-?[\d.Ee+-]+)\s+(-?[\d.Ee+-]+)\s*$/gm)]
+        .map(m => [Number(m[1]), Number(m[2])]);
+      if (!pts.length) throw new Error(`no coordinates in ${polyUrl}`);
+      return [Math.min(...pts.map(q => q[0])), Math.min(...pts.map(q => q[1])),
+              Math.max(...pts.map(q => q[0])), Math.max(...pts.map(q => q[1]))];
+    },
+    async getMd5(canonicalUrl) {
+      // monaco-latest.osm.pbf -> monaco.osm.pbf.md5 ("<md5>  monaco.osm.pbf")
+      const text = await fetchText(canonicalUrl.replace(/-latest\.osm\.pbf$/, '.osm.pbf.md5'));
+      return text.split(/\s+/)[0];
     },
   },
 ];
@@ -218,6 +297,70 @@ function loadRegionBoundsIndex() {
   }
   regionBoundsLoaded = true;
   console.log(`Loaded bounds for ${regionBoundsIndex.size} regions`);
+}
+
+// Where a region really has data: the extent of its tiles at the deepest zoom. A region's
+// recorded bounds come from its extract's boundary, which can take in a lot of sea (Monaco's
+// territorial waters put the middle of its box in the sea). Used for TileJSON bounds and
+// center, so a viewer fits the land. Cached until the file changes.
+// With `withSea`, tiles that hold only sea count too: that is the area the region's own sea
+// covers (basemap-coverage). Without it they are left out: a sea-only tile is one small polygon
+// (about 75 bytes gzipped), while a tile with any land feature is larger.
+const SEA_ONLY_TILE_BYTES = 128;
+const dataBoundsCache = new Map();
+function dataBounds(id, { withSea = false } = {}) {
+  const file = path.join(DATA_DIR, 'mbtiles', `${id}.mbtiles`);
+  let key;
+  try { key = `${id}:${withSea}:${fs.statSync(file).mtimeMs}`; } catch { return null; }
+  if (dataBoundsCache.has(key)) return dataBoundsCache.get(key);
+  let bounds = null;
+  try {
+    const mdb = getMbtilesDb(id);
+    const z = mdb?.query('SELECT MAX(zoom_level) AS z FROM tiles').get()?.z;
+    if (z != null) {
+      const extent = minBytes => mdb.query(`SELECT MIN(tile_column) AS x0, MAX(tile_column) AS x1,
+        MIN(tile_row) AS r0, MAX(tile_row) AS r1 FROM tiles
+        WHERE zoom_level = ? AND length(tile_data) > ?`).get(z, minBytes);
+      // A region that is all sea (or all tiny tiles) falls back to every tile.
+      let r = withSea ? extent(0) : extent(SEA_ONLY_TILE_BYTES);
+      if (r?.x0 == null) r = extent(0);
+      const n = 2 ** z;
+      // MBTiles rows count from the bottom (TMS); XYZ rows from the top.
+      bounds = [
+        (r.x0 / n) * 360 - 180, tileYToLat(n - r.r0, n),
+        ((r.x1 + 1) / n) * 360 - 180, tileYToLat(n - 1 - r.r1, n),
+      ].map(v => +v.toFixed(6));
+    }
+  } catch (e) {
+    console.warn(`Failed to read the data extent of ${id}:`, e.message);
+  }
+  for (const k of dataBoundsCache.keys()) if (k.startsWith(`${id}:${withSea}:`)) dataBoundsCache.delete(k);
+  dataBoundsCache.set(key, bounds);
+  return bounds;
+}
+
+// The union of every region's data extent, for the merged global source.
+function globalDataBounds() {
+  const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
+  const all = (fs.existsSync(mbtilesDir) ? fs.readdirSync(mbtilesDir) : [])
+    .filter(f => f.endsWith('.mbtiles') && f !== 'global.mbtiles')
+    .map(f => dataBounds(f.replace('.mbtiles', '')))
+    .filter(Boolean);
+  if (!all.length) return null;
+  return [
+    Math.min(...all.map(b => b[0])), Math.min(...all.map(b => b[1])),
+    Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3])),
+  ];
+}
+
+// TileJSON bounds and center from a data extent, else the given fallbacks. The center's zoom
+// roughly fits the extent; viewer.html fits the bounds exactly.
+function extentFields(bounds, fallbackBounds, fallbackCenter) {
+  if (!bounds) return { bounds: fallbackBounds, center: fallbackCenter };
+  const [w, s, e, n] = bounds;
+  const span = Math.max(e - w, (n - s) * 1.5, 1e-6);
+  const zoom = Math.max(0, Math.min(14, Math.floor(Math.log2(360 / span))));
+  return { bounds, center: [+((w + e) / 2).toFixed(6), +((s + n) / 2).toFixed(6), zoom] };
 }
 
 function invalidateRegionBoundsIndex() {
@@ -382,13 +525,78 @@ function sh(cmd) {
   );
 }
 
+// Why a file does not match its pinned checksum, or null when it does (or nothing is pinned).
+function checksumProblem(what, file, expected) {
+  if (!fs.existsSync(file)) return `${path.basename(file)} is missing`;
+  if (!expected) {
+    console.warn(`[sources] ${what}: no checksum pinned for this version, installed unchecked`);
+    return null;
+  }
+  const actual = require('crypto').createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+  return actual === expected ? null : `checksum ${actual.slice(0, 12)}… is not the pinned ${expected.slice(0, 12)}…`;
+}
+
+// Downloads from each URL in turn and keeps the first file that `check` accepts (it returns a
+// problem, or null). Logs where the file came from (docs/dependencies.md).
+async function fetchFirst(what, urls, dest, check) {
+  for (const url of urls) {
+    try {
+      await sh(`curl -fsSL --connect-timeout 15 --retry 2 "${url}" -o "${dest}"`);
+    } catch {
+      console.warn(`[sources] ${what}: not available from ${url}, trying the next source`);
+      continue;
+    }
+    const problem = await check(dest);
+    if (!problem) {
+      console.log(`[sources] ${what}: fetched from ${url}`);
+      return;
+    }
+    console.warn(`[sources] ${what}: ${problem} at ${url}, trying the next source`);
+  }
+  throw new Error(`${what}: no source had it (${urls.join(', ')})`);
+}
+
+// Logs which images this start uses: tileserver-rs as compose resolved it, and the source
+// recorded in the Tilemaker image when it was built.
+function logImageSources() {
+  console.log(`[sources] tileserver-rs image: ${process.env.TILESERVER_IMAGE || 'not passed in (TILESERVER_IMAGE)'}`);
+  if (process.env.BUILD_DISABLED === 'true') return;
+  const image = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.2.0';
+  let out = '';
+  const proc = spawn('docker', ['image', 'inspect', '--format', '{{json .Config.Labels}}', image]);
+  proc.stdout.on('data', d => { out += d; });
+  proc.on('error', () => console.warn(`[sources] tilemaker image ${image}: docker CLI not available`));
+  proc.on('close', code => {
+    if (code !== 0) return console.warn(`[sources] tilemaker image ${image}: not built yet`);
+    let source;
+    try { source = JSON.parse(out)?.['org.vectormapforge.source']; } catch {}
+    console.log(`[sources] tilemaker image ${image}: built from ${source || 'a source not recorded (built before source labels)'}`);
+  });
+}
+
 async function provisionStyles() {
   const brightDir = path.join(TILESERVER_ROOT, 'styles/osm-bright');
-  if (fs.existsSync(path.join(brightDir, 'style.json'))) return;
+  const what = `osm-bright style ${OSM_BRIGHT_VERSION}`;
+  if (fs.existsSync(path.join(brightDir, 'style.json'))) {
+    console.log(`[sources] osm-bright style: already in the data volume, nothing fetched`);
+    return;
+  }
   console.log('Provisioning osm-bright style...');
-  fs.mkdirSync(brightDir, { recursive: true });
   // Pinned to a release, so every install gets the same style (see docs/dependencies.md).
-  await sh(`curl -sL https://github.com/openmaptiles/osm-bright-gl-style/archive/refs/tags/${OSM_BRIGHT_VERSION}.tar.gz | tar -xz -C "${brightDir}" --strip-components=1`);
+  // Unpacked aside first: style.json is checked before anything reaches the data volume.
+  const unpacked = '/tmp/osm-bright';
+  await fetchFirst(what, SOURCE_OWNERS.map(owner =>
+    `https://github.com/${owner}/osm-bright-gl-style/archive/refs/tags/${OSM_BRIGHT_VERSION}.tar.gz`),
+    '/tmp/osm-bright.tar.gz', async file => {
+      fs.rmSync(unpacked, { recursive: true, force: true });
+      fs.mkdirSync(unpacked, { recursive: true });
+      try { await sh(`tar -xzf "${file}" -C "${unpacked}" --strip-components=1`); }
+      catch { return 'not a readable archive'; }
+      return checksumProblem(what, path.join(unpacked, 'style.json'), STYLE_JSON_SHA256[OSM_BRIGHT_VERSION]);
+    });
+  fs.mkdirSync(brightDir, { recursive: true });
+  // cp, not rename: /tmp can be another volume than the data.
+  await sh(`cp -R "${unpacked}/." "${brightDir}/" && rm -rf "${unpacked}" /tmp/osm-bright.tar.gz`);
   const styleJson = JSON.parse(fs.readFileSync(path.join(brightDir, 'style.json'), 'utf8'));
   styleJson.glyphs = '{fontstack}/{range}.pbf';
   if (styleJson.sources?.openmaptiles) styleJson.sources.openmaptiles.url = 'mbtiles://openmaptiles';
@@ -398,10 +606,76 @@ async function provisionStyles() {
 
 async function provisionFonts() {
   const fontFile = path.join(TILESERVER_ROOT, 'fonts/Noto Sans Regular/0-255.pbf');
-  if (fs.existsSync(fontFile) && fs.statSync(fontFile).size >= 1000) return;
+  if (fs.existsSync(fontFile) && fs.statSync(fontFile).size >= 1000) {
+    console.log(`[sources] Noto Sans fonts: already in the data volume, nothing fetched`);
+    return;
+  }
   console.log('Provisioning Noto Sans fonts...');
-  await sh(`curl -sL https://github.com/openmaptiles/fonts/releases/download/v2.0/noto-sans.zip -o /tmp/noto-sans.zip && unzip -o /tmp/noto-sans.zip -d "${TILESERVER_ROOT}/fonts/" && rm /tmp/noto-sans.zip`);
+  const what = `Noto Sans fonts ${FONTS_VERSION}`;
+  await fetchFirst(what, SOURCE_OWNERS.map(owner =>
+    `https://github.com/${owner}/fonts/releases/download/${FONTS_VERSION}/noto-sans.zip`),
+    '/tmp/noto-sans.zip', file => checksumProblem(what, file, FONTS_ZIP_SHA256[FONTS_VERSION]));
+  await sh(`unzip -o /tmp/noto-sans.zip -d "${TILESERVER_ROOT}/fonts/" && rm /tmp/noto-sans.zip`);
   console.log('Fonts provisioned.');
+}
+
+// The Docker volume mounted at `dir` in this container, so the Tilemaker container gets the
+// same one: a renamed or test volume included, not always the default name. Falls back to
+// `fallback` when Docker cannot tell (HOSTNAME is the container id under Docker).
+function ownVolume(dir, fallback) {
+  return new Promise(resolve => {
+    let out = '';
+    const proc = spawn('docker', ['inspect', '--format', '{{json .Mounts}}', process.env.HOSTNAME || '']);
+    proc.stdout.on('data', d => { out += d; });
+    proc.on('error', () => resolve(fallback));
+    proc.on('close', code => {
+      let mount;
+      try { mount = code === 0 && JSON.parse(out).find(m => m.Type === 'volume' && m.Destination === dir); } catch {}
+      resolve(mount?.Name || fallback);
+    });
+  });
+}
+
+// ── Coastline ─────────────────────────────────────────────────────────────────
+// OSM has no sea polygons, only coastlines: the sea comes from the water polygons that
+// osmdata.openstreetmap.de makes from them (OSM data, ODbL like the rest). Tilemaker's config
+// reads coastline/water_polygons.shp; without it a region is built with no sea at all. Fetched
+// on the first build (about 910 MB zipped, 1.2 GB unpacked) into sources/ in the data volume
+// and kept; a build goes on without the sea if it cannot be had. Desktop mode only.
+const COASTLINE_URL = 'https://osmdata.openstreetmap.de/download/water-polygons-split-4326.zip';
+const SOURCES_DIR = path.join(DATA_DIR, 'sources');
+async function ensureCoastline(log) {
+  const dir = path.join(SOURCES_DIR, 'coastline');
+  if (fs.existsSync(path.join(dir, 'water_polygons.shp'))) {
+    log('Coastline: already in the data volume');
+    return true;
+  }
+  const zip = path.join(TEMP_DIR, 'water-polygons.zip');
+  const unpacked = `${dir}.tmp`;
+  try {
+    log(`Coastline: fetching ${COASTLINE_URL} (first build only)`);
+    await downloadFile(COASTLINE_URL, zip, (pct, cur, tot) => {
+      currentTask.status = `Coastline (first build only): ${pct}% (${(cur / 1048576).toFixed(0)} / ${(tot / 1048576).toFixed(0)} MB)`;
+    });
+    if (currentTask?.aborted) throw new Error('Aborted');
+    currentTask.status = 'Unpacking coastline...';
+    fs.rmSync(unpacked, { recursive: true, force: true });
+    await sh(`unzip -q -o -j "${zip}" -d "${unpacked}"`);
+    if (!fs.existsSync(path.join(unpacked, 'water_polygons.shp'))) throw new Error('water_polygons.shp not in the archive');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.renameSync(unpacked, dir);
+    console.log(`[sources] coastline: fetched from ${COASTLINE_URL}`);
+    log('Coastline: ready');
+    return true;
+  } catch (e) {
+    if (currentTask?.aborted) throw e;
+    console.warn(`[sources] coastline: not available (${e.message}); building without the sea`);
+    log(`Coastline not available (${e.message}); building without the sea`);
+    fs.rmSync(unpacked, { recursive: true, force: true });
+    return false;
+  } finally {
+    fs.unlink(zip, () => {});
+  }
 }
 
 // ── Build helpers ─────────────────────────────────────────────────────────────
@@ -427,9 +701,18 @@ function downloadFile(url, dest, onProgress) {
     const file = fs.createWriteStream(dest);
     const get = url.startsWith('https') ? https.get : http.get;
     const request = get(url, (res) => {
-      if (res.statusCode === 301 || res.statusCode === 302) {
+      // Every redirect kind: Geofabrik answers 307 (to the dated file), which was saved as an
+      // empty PBF when only 301/302 were followed.
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
         file.close();
-        return resolve(downloadFile(res.headers.location, dest, onProgress));
+        return resolve(downloadFile(new URL(res.headers.location, url).toString(), dest, onProgress));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        file.close();
+        fs.unlink(dest, () => {});
+        return reject(new Error(`Download failed: HTTP ${res.statusCode} for ${url}`));
       }
       const total = parseInt(res.headers['content-length'], 10);
       let downloaded = 0, lastPercent = -1;
@@ -468,6 +751,19 @@ publicApp.get('/favicon.svg',  (req, res) => res.sendFile(path.join(__dirname, '
 publicApp.get('/viewer.html',  (req, res) => res.sendFile(path.join(__dirname, 'public/viewer.html')));
 publicApp.get('/health', (req, res) => res.json({ status: 'healthy', timestamp: new Date().toISOString() }));
 publicApp.use('/sprites', express.static(path.join(__dirname, 'public/sprites')));
+// Where built regions carry their own sea: the basemap's coarse sea is hidden there
+// (basemap-coverage), so its coastline does not cover the region's land.
+publicApp.get('/basemap/coverage.geojson', (req, res) => {
+  const features = Object.entries(db.regions)
+    .filter(([, r]) => r.ocean)
+    .map(([id]) => dataBounds(id, { withSea: true }))
+    .filter(Boolean)
+    .map(([w, s, e, n]) => ({ type: 'Feature', properties: {},
+      geometry: { type: 'Polygon', coordinates: [[[w, s], [e, s], [e, n], [w, n], [w, s]]] } }));
+  res.set('Cache-Control', 'no-cache');
+  res.json({ type: 'FeatureCollection', features });
+});
+publicApp.use('/basemap', express.static(path.join(__dirname, 'public/basemap'), { maxAge: '1d' }));
 
 // Global merged tile endpoint — queries all loaded MBTiles in sequence, returns first match.
 // Enables seamless cross-region maps without per-region style switching.
@@ -481,8 +777,7 @@ publicApp.get('/data/global.json', (req, res) => {
     minzoom: 0,
     maxzoom: 14,
     format: 'pbf',
-    bounds: [-180, -85, 180, 85],
-    center: [0, 0, 2],
+    ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
     attribution: '© OpenStreetMap contributors',
   });
 });
@@ -545,8 +840,9 @@ publicApp.get('/data/:id.json', (req, res) => {
       maxzoom:     parseInt(meta.maxzoom) || 14,
       format:      meta.format || 'pbf',
       tiles:       [`${origin}/data/${req.params.id}/{z}/{x}/{y}.pbf`],
-      bounds:      meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
-      center:      meta.center ? meta.center.split(',').map(Number) : [0, 0, 2],
+      ...extentFields(dataBounds(req.params.id),
+        meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
+        meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
       attribution: meta.attribution || '',
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
@@ -569,6 +865,44 @@ publicApp.get('/data/:id/:z/:x/:y.pbf', (req, res) => {
   } catch (e) { res.status(500).send(e.message); }
 });
 
+// World basemap under the built regions: Natural Earth oceans, country borders and names
+// (public domain; manager/public/basemap, made by scripts/build-basemap.py). Without it a map
+// is blank around the regions. It is coarse (1:50m), so it fades out as one zooms in and the
+// region's own data takes over. Added when a style is served, so existing styles get it too.
+function addBasemap(style, origin) {
+  if (!Array.isArray(style.layers) || style.sources?.['basemap-ocean']) return style;
+  const fade = (from, to) => ['interpolate', ['linear'], ['zoom'], from, 1, to, 0];
+  const water = style.layers.find(l => l.id === 'water')?.paint?.['fill-color'] || 'hsl(210, 67%, 85%)';
+  const countryFont = style.layers.find(l => l.id === 'place-country-1')?.layout?.['text-font'] || ['Noto Sans Bold'];
+  const land = style.layers.find(l => l.type === 'background')?.paint?.['background-color'] || '#f8f4f0';
+  for (const name of ['ocean', 'borders', 'country-labels', 'coverage']) {
+    style.sources[`basemap-${name === 'country-labels' ? 'labels' : name}`] =
+      { type: 'geojson', data: `${origin}/basemap/${name}.geojson` };
+  }
+  const below = [
+    { id: 'basemap-ocean', type: 'fill', source: 'basemap-ocean', maxzoom: 12,
+      paint: { 'fill-color': water, 'fill-opacity': fade(9, 12) } },
+    // Land colour over regions built with their own sea, which then shows from the region.
+    { id: 'basemap-coverage', type: 'fill', source: 'basemap-coverage',
+      paint: { 'fill-color': land } },
+    { id: 'basemap-borders', type: 'line', source: 'basemap-borders', maxzoom: 10,
+      paint: { 'line-color': 'hsl(248, 7%, 66%)', 'line-opacity': fade(7, 10),
+               'line-width': ['interpolate', ['linear'], ['zoom'], 0, 0.6, 4, 1.2, 8, 1.6] } },
+  ];
+  const labels = { id: 'basemap-country-labels', type: 'symbol', source: 'basemap-labels', maxzoom: 7,
+    filter: ['<=', ['get', 'min_zoom'], ['+', ['zoom'], 1.5]],
+    layout: { 'text-field': ['get', 'name'], 'text-font': countryFont, 'symbol-sort-key': ['get', 'rank'],
+              'text-size': ['interpolate', ['linear'], ['zoom'], 1, 10, 6, 14], 'text-max-width': 6 },
+    paint: { 'text-color': '#556', 'text-halo-color': 'rgba(255,255,255,0.8)', 'text-halo-width': 1.2 } };
+  // Oceans and borders right above the background; names just below the region's own
+  // country names, which win where both are.
+  const bg = style.layers.findIndex(l => l.type === 'background');
+  style.layers.splice(bg + 1, 0, ...below);
+  const regionNames = style.layers.findIndex(l => l.id.startsWith('place-country'));
+  style.layers.splice(regionNames >= 0 ? regionNames : style.layers.length, 0, labels);
+  return style;
+}
+
 publicApp.get('/styles/:id/style.json', (req, res) => {
   const regionId = req.params.id.replace(/-pretty$/, '');
   const stylePath = path.join(TILESERVER_ROOT, 'styles', regionId, 'style.json');
@@ -583,7 +917,7 @@ publicApp.get('/styles/:id/style.json', (req, res) => {
     }
     if (style.sprite) style.sprite = `${origin}/sprites/sprite`;
     style.glyphs = `${origin}/fonts/{fontstack}/{range}.pbf`;
-    res.json(style);
+    res.json(addBasemap(style, origin));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -607,8 +941,7 @@ publicApp.get('/data.json', (req, res) => {
     attribution: '© OpenStreetMap contributors',
     minzoom: 0,
     maxzoom: 14,
-    bounds: [-180, -85, 180, 85],
-    center: [0, 0, 2]
+    ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
   });
   
   const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
@@ -630,8 +963,9 @@ publicApp.get('/data.json', (req, res) => {
           attribution: meta.attribution || '© OpenStreetMap contributors',
           minzoom: parseInt(meta.minzoom) || 0,
           maxzoom: parseInt(meta.maxzoom) || 14,
-          bounds: meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
-          center: meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]
+          ...extentFields(dataBounds(id),
+            meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
+            meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
         });
       } catch (e) {}
     }
@@ -671,6 +1005,73 @@ adminApp.get('/api/sources', (req, res) => {
     count:   (regionsBySource[s.id] || []).length,
     mirrors: s.mirrors,
   })));
+});
+
+// ── Sizes before a build ──────────────────────────────────────────────────────
+// A PBF's size from a HEAD request (following redirects: Geofabrik answers 307), cached for a
+// day. null when the server does not say.
+const pbfSizeCache = new Map();
+const PBF_SIZE_TTL = 24 * 3600 * 1000;
+function headSize(url, hops = 0) {
+  return new Promise(resolve => {
+    if (hops > 5) return resolve(null);
+    const lib = url.startsWith('https') ? https : http;
+    const req = lib.request(url, { method: 'HEAD', timeout: 10000 }, res => {
+      res.resume();
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        return resolve(headSize(new URL(res.headers.location, url).toString(), hops + 1));
+      }
+      const len = parseInt(res.headers['content-length'], 10);
+      resolve(res.statusCode === 200 && len > 0 ? len : null);
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(null));
+    req.end();
+  });
+}
+async function pbfSize(url) {
+  const hit = pbfSizeCache.get(url);
+  if (hit && Date.now() - hit.at < PBF_SIZE_TTL) return hit.bytes;
+  const bytes = await headSize(url);
+  if (bytes) pbfSizeCache.set(url, { bytes, at: Date.now() });
+  return bytes;
+}
+
+// MBTiles size per PBF byte, from the regions built here (both sizes are known after a
+// build). With fewer than two, the range seen across Geofabrik, BBBike and OSM France builds.
+function mapSizeRatio() {
+  const ratios = Object.entries(db.regions)
+    .map(([id, r]) => {
+      const f = path.join(DATA_DIR, 'mbtiles', `${id}.mbtiles`);
+      return r.pbfBytes > 0 && fs.existsSync(f) ? fs.statSync(f).size / r.pbfBytes : null;
+    })
+    .filter(x => x && isFinite(x));
+  if (ratios.length < 2) return { low: 0.7, high: 1.1, samples: ratios.length };
+  return { low: +Math.min(...ratios).toFixed(2), high: +Math.max(...ratios).toFixed(2), samples: ratios.length };
+}
+
+// Free bytes on the data volume (df is in every image this runs in).
+function freeBytes() {
+  try {
+    const out = require('child_process').execFileSync('df', ['-Pk', DATA_DIR], { encoding: 'utf8' });
+    const cols = out.trim().split('\n').pop().split(/\s+/);
+    return parseInt(cols[3], 10) * 1024 || null;
+  } catch { return null; }
+}
+
+// Body: { items: [{ id, source }] }, the regions on screen. A few HEAD requests at a time.
+adminApp.post('/api/sizes', async (req, res) => {
+  const items = (req.body?.items || []).slice(0, 100);
+  const sizes = {};
+  const queue = [...items];
+  const worker = async () => {
+    for (let it; (it = queue.shift()); ) {
+      const region = getRegionById(it.id, it.source);
+      sizes[`${it.source}:${it.id}`] = region ? await pbfSize(region.url) : null;
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  res.json({ sizes, ratio: mapSizeRatio(), freeBytes: freeBytes() });
 });
 
 adminApp.get('/api/tiles', (req, res) => {
@@ -760,21 +1161,29 @@ adminApp.post('/api/remove', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+// The build cache is the coastline data (sources/coastline, see ensureCoastline), shared by
+// every build. GET says how big it is; DELETE removes it, and the next build fetches it again.
+// Also removes files a Planetiler version left in sources/.
+function coastlineCacheBytes() {
+  const dir = path.join(SOURCES_DIR, 'coastline');
+  if (!fs.existsSync(dir)) return 0;
+  return fs.readdirSync(dir).reduce((sum, f) => sum + fs.statSync(path.join(dir, f)).size, 0);
+}
+adminApp.get('/api/build-cache', (req, res) => res.json({ coastlineBytes: coastlineCacheBytes() }));
 adminApp.delete('/api/build-cache', (req, res) => {
-  const files = [
-    'lake_centerline.shp.zip',
-    'water-polygons-split-3857.zip',
-    'natural_earth_vector.sqlite.zip',
-  ];
+  if (currentTask) return res.status(400).json({ error: 'A task is running' });
   const results = [];
-  for (const f of files) {
-    const p = path.join(DATA_DIR, 'sources', f);
-    if (fs.existsSync(p)) {
-      fs.unlinkSync(p);
-      results.push({ file: f, deleted: true });
-    } else {
-      results.push({ file: f, deleted: false, reason: 'not found' });
-    }
+  const coastline = path.join(SOURCES_DIR, 'coastline');
+  const bytes = coastlineCacheBytes();
+  if (fs.existsSync(coastline)) {
+    fs.rmSync(coastline, { recursive: true, force: true });
+    results.push({ file: 'coastline', bytes, deleted: true });
+  } else {
+    results.push({ file: 'coastline', deleted: false, reason: 'not found' });
+  }
+  for (const f of ['lake_centerline.shp.zip', 'water-polygons-split-3857.zip', 'natural_earth_vector.sqlite.zip']) {
+    const fp = path.join(SOURCES_DIR, f);
+    if (fs.existsSync(fp)) { fs.unlinkSync(fp); results.push({ file: f, deleted: true }); }
   }
   res.json({ results });
 });
@@ -945,19 +1354,33 @@ adminApp.post('/api/update', async (req, res) => {
     }
 
     currentTask.status = 'Building vectors...';
+    const hasCoastline = await ensureCoastline(log);
+    if (currentTask.aborted) throw new Error('Aborted');
+    currentTask.status = 'Building vectors...';
     const tilemakerImage = process.env.TILEMAKER_IMAGE || 'tilemaker:local-v3.2.0';
+    const dataVolume = await ownVolume(DATA_DIR, 'osm_persistent_data');
+    const tempVolume = await ownVolume(TEMP_DIR, 'osm_build_temp');
+    console.log(`[build] Tilemaker: ${tilemakerImage}, volumes ${dataVolume} and ${tempVolume}`);
+    // A source whose PBFs lack a header bounding box gives one (see the osmfr source).
+    const bbox = source.bbox ? await source.bbox(region) : null;
+    if (bbox) log(`Bounding box: ${bbox.join(',')}`);
+    log(`Tilemaker: ${tilemakerImage}, volumes ${dataVolume} and ${tempVolume}`);
     // Use built-in resources from tilemaker image (avoid DinD volume mount issues)
     // Resources are copied to /usr/src/app/resources/ during image build
     await runCommand('docker', [
       'run', '--rm',
       '--entrypoint', '/usr/src/app/tilemaker',
-      '-v', `osm_persistent_data:${DATA_DIR}`,
-      '-v', `osm_build_temp:${TEMP_DIR}`,
+      '-v', `${dataVolume}:${DATA_DIR}`,
+      '-v', `${tempVolume}:${TEMP_DIR}`,
+      // The config's shapefile paths (coastline/...) are relative to the working directory.
+      '-w', SOURCES_DIR,
       tilemakerImage,
       `--input=${pbfPath}`,
       `--output=${tmpMbtilesPath}`,
       `--config=/usr/src/app/resources/config-openmaptiles.json`,
       `--process=/usr/src/app/resources/process-openmaptiles.lua`,
+      ...(bbox ? [`--bbox=${bbox.join(',')}`] : []),
+      ...(source.tilemakerArgs || []),
       '--fast',
     ], log);
 
@@ -972,6 +1395,8 @@ adminApp.post('/api/update', async (req, res) => {
       localMd5:   remoteMd5,
       remoteMd5,
       pbfBytes:   pbfBytes || db.regions[region.id]?.pbfBytes || 0,
+      // Built with the sea: the viewer then hides the coarse basemap sea over this region.
+      ocean:      hasCoastline,
       lastUpdate: new Date().toISOString(),
     };
     saveDb();
@@ -997,6 +1422,7 @@ adminApp.post('/api/update', async (req, res) => {
 // ── Start ─────────────────────────────────────────────────────────────────────
 bootstrap();
 async function start() {
+  logImageSources();
   await Promise.all([
     provisionStyles().catch(e => console.error('Style provisioning failed:', e.message)),
     provisionFonts().catch(e => console.error('Font provisioning failed:', e.message)),

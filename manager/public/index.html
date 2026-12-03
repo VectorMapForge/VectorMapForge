@@ -135,7 +135,7 @@
                 </div>
             </details>
             <button class="export" onclick="exportSelected()" id="exportBtn">Export Selected (.zip)</button>
-            <button class="secondary" id="clearCacheBtn" onclick="clearBuildCache()" style="background:#fff3e0;border:1px solid #ffb74d;color:#e65100" title="Delete lake centerline, water polygons, Natural Earth cache — will re-download on next build">🗑 Clear Build Cache</button>
+            <button class="secondary" id="clearCacheBtn" onclick="clearBuildCache()" style="background:#fff3e0;border:1px solid #ffb74d;color:#e65100" title="Delete the coastline data every build shares (the sea); the next build downloads it again (about 910 MB)">🗑 Clear Build Cache</button>
         </div>
 
         <div class="search-row">
@@ -164,6 +164,14 @@
                 <span>📖</span> Viewer URL Guide <span style="font-size:11px; color:#888; font-weight:normal;">(click to expand)</span>
             </summary>
             <div style="padding:10px 14px 14px; border-top:1px solid #dee2e6;">
+
+                <div style="margin-bottom:14px;">
+                    <strong style="font-size:13px;">Whole region</strong>
+                    <div style="margin-top:4px; font-size:12px; color:#555;">
+                        <code>/viewer.html?region=<em>id</em></code>
+                        &nbsp;— no position: the view fits the region's land. Without <code>region</code>, all regions together.
+                    </div>
+                </div>
 
                 <div style="margin-bottom:14px;">
                     <strong style="font-size:13px;">Method 1 — lat/lng</strong>
@@ -264,6 +272,34 @@
             if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(1) + ' GB';
             if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
             return (bytes / 1024).toFixed(0) + ' KB';
+        }
+
+        // ── Sizes before a build ───────────────────────────────
+        // Download size (a HEAD request on the server) and the map size it is likely to give,
+        // from the ratio of the regions built here. Asked only for the regions on screen.
+        const sizeCache = new Map();          // "source:id" -> bytes | null
+        let sizeInfo = { ratio: { low: 0.7, high: 1.1 }, freeBytes: null };
+        function sizeKey(r) { return `${r._source || r.status?.sourceId || currentSource}:${r.id}`; }
+        function sizeText(bytes) {
+            if (!bytes) return '<span style="color:#aaa">size unknown</span>';
+            const { low, high } = sizeInfo.ratio;
+            return `⬇ ${fmtSize(bytes)} · map ~${fmtSize(bytes * low)}–${fmtSize(bytes * high)}`;
+        }
+        async function fetchSizes(items) {
+            const res = await fetch('/api/sizes', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ items }) });
+            const data = await res.json();
+            sizeInfo = { ratio: data.ratio, freeBytes: data.freeBytes };
+            for (const [k, v] of Object.entries(data.sizes)) sizeCache.set(k, v);
+        }
+        async function loadPageSizes(regions) {
+            const missing = regions.filter(r => !sizeCache.has(sizeKey(r)))
+                .map(r => ({ id: r.id, source: sizeKey(r).split(':')[0] }));
+            try { if (missing.length) await fetchSizes(missing); } catch (_) { return; }
+            for (const r of regions) {
+                const el = document.querySelector(`[data-size-key="${CSS.escape(sizeKey(r))}"]`);
+                if (el) el.innerHTML = sizeText(sizeCache.get(sizeKey(r)));
+            }
         }
 
         // ── Log toggle ─────────────────────────────────────────
@@ -387,7 +423,7 @@
         let filteredRegions = [];
         let currentPage = 1;
         let pageSize = 20;
-        const tileCenters = {}; // regionId → { lat, lng }
+        const tileCenters = {}; // regionId → { lat, lng, zoom }: the middle of its land (TileJSON)
 
         function onPageSizeChange(val) {
             pageSize = parseInt(val);
@@ -403,13 +439,14 @@
                     if (!res.ok) return;
                     const tj = await res.json();
                     if (tj.center?.length >= 2) {
-                        tileCenters[r.id] = { lng: tj.center[0], lat: tj.center[1] };
+                        tileCenters[r.id] = { lng: tj.center[0], lat: tj.center[1], zoom: tj.center[2] };
                     }
                 } catch (_) {}
             }));
         }
 
-        // viewer.html accepts: ?lat=&lng=&zoom= OR ?z=&x=&y= (region optional, defaults to global)
+        // viewer.html accepts: ?region= alone (fits the region) OR ?lat=&lng=&zoom= OR ?z=&x=&y=
+        // (region optional, defaults to global)
         function latLngToTile(lat, lng, zoom) {
             const z = zoom;
             const x = Math.floor((lng + 180) / 360 * Math.pow(2, z));
@@ -417,33 +454,27 @@
             return { z, x, y };
         }
 
-        function viewerHref(regionId, fallbackCenter) {
-            const c = tileCenters[regionId] || (fallbackCenter ? { lng: fallbackCenter[0], lat: fallbackCenter[1] } : null);
-            let href = `/viewer.html`;
-            if (c) href += `?lat=${c.lat.toFixed(6)}&lng=${c.lng.toFixed(6)}&zoom=15`;
-            return href;
+        // A region's own link opens it whole: viewer.html fits the region's data when the URL
+        // gives no position. The zxy links open the tile in the middle of its land, at a zoom
+        // that shows about the whole region (the TileJSON center).
+        const PUBLIC_VIEWER = () => `${location.protocol}//${location.hostname}:8050/viewer.html`;
+        function viewerHref(regionId) {
+            return `/viewer.html?region=${encodeURIComponent(regionId)}`;
         }
-
+        function publicViewerHref(regionId) {
+            return `${PUBLIC_VIEWER()}?region=${encodeURIComponent(regionId)}`;
+        }
+        function zxyQuery(regionId, fallbackCenter) {
+            const c = tileCenters[regionId] || (fallbackCenter ? { lng: fallbackCenter[0], lat: fallbackCenter[1] } : null);
+            if (!c) return `?region=${encodeURIComponent(regionId)}`;
+            const { z, x, y } = latLngToTile(c.lat, c.lng, Math.round(c.zoom ?? 10));
+            return `?region=${encodeURIComponent(regionId)}&z=${z}&x=${x}&y=${y}`;
+        }
         function viewerZxyHref(regionId, fallbackCenter) {
-            const c = tileCenters[regionId] || (fallbackCenter ? { lng: fallbackCenter[0], lat: fallbackCenter[1] } : null);
-            if (!c) return `/viewer.html`;
-            const { z, x, y } = latLngToTile(c.lat, c.lng, 15);
-            return `/viewer.html?z=${z}&x=${x}&y=${y}`;
+            return `/viewer.html${zxyQuery(regionId, fallbackCenter)}`;
         }
-
-        function publicViewerHref(regionId, fallbackCenter) {
-            const c = tileCenters[regionId] || (fallbackCenter ? { lng: fallbackCenter[0], lat: fallbackCenter[1] } : null);
-            let href = `${location.protocol}//${location.hostname}:8050/viewer.html`;
-            if (c) href += `?lat=${c.lat.toFixed(6)}&lng=${c.lng.toFixed(6)}&zoom=15`;
-            return href;
-        }
-
         function publicViewerZxyHref(regionId, fallbackCenter) {
-            const c = tileCenters[regionId] || (fallbackCenter ? { lng: fallbackCenter[0], lat: fallbackCenter[1] } : null);
-            const base = `${location.protocol}//${location.hostname}:8050/viewer.html`;
-            if (!c) return base;
-            const { z, x, y } = latLngToTile(c.lat, c.lng, 15);
-            return `${base}?z=${z}&x=${x}&y=${y}`;
+            return `${PUBLIC_VIEWER()}${zxyQuery(regionId, fallbackCenter)}`;
         }
 
         function publicTileHref(regionId, fallbackCenter) {
@@ -510,9 +541,9 @@
                     ? `${r.mbtilesSize ? fmtSize(r.mbtilesSize) : '?'}${r.pbfBytes ? ' · PBF ' + fmtSize(r.pbfBytes) : ''}` : '';
 
                 const viewerLink = r.hasMbtiles
-                    ? `<a class="map-link" href="${viewerHref(r.id, r.center)}" target="_blank" title="Admin viewer — lat/lng">🗺️ admin lat/lng</a>`
+                    ? `<a class="map-link" href="${viewerHref(r.id)}" target="_blank" title="Admin viewer — the whole region">🗺️ admin</a>`
                     + `<a class="map-link" href="${viewerZxyHref(r.id, r.center)}" target="_blank" title="Admin viewer — zxy">🗺️ admin zxy</a>`
-                    + `<a class="map-link" href="${publicViewerHref(r.id, r.center)}" target="_blank" title="Public port (8050) viewer — lat/lng">🌐 public lat/lng</a>`
+                    + `<a class="map-link" href="${publicViewerHref(r.id)}" target="_blank" title="Public port (8050) viewer — the whole region">🌐 public</a>`
                     + `<a class="map-link" href="${publicViewerZxyHref(r.id, r.center)}" target="_blank" title="Public port (8050) viewer — zxy">🌐 public zxy</a>`
                     + `<a class="map-link" href="${publicTileHref(r.id, r.center)}" target="_blank" title="Public tile download — .pbf">🌐 public tile</a>`
                     : '';
@@ -524,7 +555,7 @@
                     <td><input type="checkbox" name="regionSelect" value="${r.id}" ${!r.hasMbtiles ? 'disabled' : ''}></td>
                     <td><strong>${r.name}</strong><br><small>${r.id}</small><br><small style="color:#888">Server: ${sourceId}</small></td>
                     <td><small>${r.parent || '-'}</small></td>
-                    <td>${statusHtml}${sizeStr ? '<br><small style="color:#666">' + sizeStr + '</small>' : ''}<br><small>Updated: ${formatDate(s.lastUpdate)}</small></td>
+                    <td>${statusHtml}${sizeStr ? '<br><small style="color:#666">' + sizeStr + '</small>' : ''}<br><small>Updated: ${formatDate(s.lastUpdate)}</small><br><small style="color:#666" data-size-key="${sizeKey(r)}">${sizeCache.has(sizeKey(r)) ? sizeText(sizeCache.get(sizeKey(r))) : '⬇ …'}</small></td>
                     <td>${formatDate(s.lastCheck)}<br><small>${s.remoteMd5 ? s.remoteMd5.substring(0,8) : '-'}</small></td>
                     <td><div class="action-cell">
                         ${buildDisabled
@@ -538,6 +569,7 @@
             });
 
             renderPagination(total);
+            loadPageSizes(page);
         }
 
         function renderPagination(total) {
@@ -622,8 +654,26 @@
 
         // ── Build ──────────────────────────────────────────────
         async function updateRegion(id, action, regionSource) {
-            if (!confirm(`Confirm ${action} for "${id}"?`)) return;
             const sourceToUse = regionSource || currentSource;
+            // Space check: the PBF and the new map file are both on the data volume while it builds.
+            let detail = '';
+            try {
+                const key = `${sourceToUse}:${id}`;
+                if (!sizeCache.has(key)) await fetchSizes([{ id, source: sourceToUse }]);
+                else await fetchSizes([]);   // fresh free space and ratio
+                const bytes = sizeCache.get(key);
+                if (bytes) {
+                    const { low, high } = sizeInfo.ratio;
+                    const need = bytes * (1 + high);
+                    detail = `\n\nDownload: ${fmtSize(bytes)}\nMap size: about ${fmtSize(bytes * low)} – ${fmtSize(bytes * high)}`
+                        + `\nSpace needed while building: about ${fmtSize(need)}`
+                        + (sizeInfo.freeBytes ? `\nFree on Docker's disk: ${fmtSize(sizeInfo.freeBytes)}\n(On macOS/Windows this is Docker Desktop's virtual disk: it cannot use more than the computer's own free space.)` : '');
+                    if (sizeInfo.freeBytes && sizeInfo.freeBytes < need) detail += '\n\n⚠ Not enough free space: the build will likely fail.';
+                    const c = await (await fetch('/api/build-cache')).json().catch(() => ({}));
+                    if (c.coastlineBytes === 0) detail += '\n\nThis first build also downloads the coastline data (the sea) once: about 910 MB, 1.2 GB unpacked, shared by every later build.';
+                }
+            } catch (_) {}
+            if (!confirm(`Confirm ${action} for "${id}"?${detail}`)) return;
             try {
                 const res = await fetch('/api/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ regionId: id, source: sourceToUse, mirror: currentMirror, customMirrorBase }) });
                 if (!res.ok) throw new Error((await res.json()).error);
@@ -726,16 +776,20 @@
 
         // ── Export ─────────────────────────────────────────────
         async function clearBuildCache() {
-            if (!confirm('Delete build cache files?\n(lake centerline, water polygons, Natural Earth)\nThey will be re-downloaded on the next build.')) return;
+            let size = '';
+            try { const c = await (await fetch('/api/build-cache')).json(); size = c.coastlineBytes ? ` (${fmtSize(c.coastlineBytes)})` : ' (not downloaded)'; } catch (_) {}
+            if (!confirm(`Delete the build cache?\n\nCoastline data${size}: the sea for every build.\nThe next build downloads it again (about 910 MB).`)) return;
             const btn = document.getElementById('clearCacheBtn');
             btn.disabled = true; btn.textContent = '🗑 Clearing...';
             try {
                 const res = await fetch('/api/build-cache', { method: 'DELETE' });
                 const data = await res.json();
+                if (!res.ok) throw new Error(data.error);
                 const deleted = data.results.filter(r => r.deleted).map(r => r.file);
                 const skipped = data.results.filter(r => !r.deleted).map(r => r.file);
                 let msg = '';
-                if (deleted.length) msg += `Deleted: ${deleted.join(', ')}\n`;
+                const freed = data.results.reduce((n, r) => n + (r.bytes || 0), 0);
+                if (deleted.length) msg += `Deleted: ${deleted.join(', ')}${freed ? ` (${fmtSize(freed)} freed)` : ''}\n`;
                 if (skipped.length) msg += `Not found (already clean): ${skipped.join(', ')}`;
                 alert(msg.trim() || 'Done.');
             } catch (e) {

@@ -5,7 +5,7 @@ This software uses the following open source components:
 ## Tilemaker
 
 - **Repository**: https://github.com/systemed/tilemaker
-- **Version**: v3.2.0, built from https://github.com/systemed/tilemaker (`TILEMAKER_REPO` may name a fork)
+- **Version**: v3.2.0, built from the mirror https://github.com/VectorMapForge/tilemaker (`TILEMAKER_REPO` may name another fork)
 - **License**: WTFPL (Do What The F*** You Want To Public License)
 
 Tilemaker is used for generating vector tiles (MBTiles) from OpenStreetMap PBF data.
@@ -13,6 +13,7 @@ Tilemaker is used for generating vector tiles (MBTiles) from OpenStreetMap PBF d
 ## tileserver-rs
 
 - **Repository**: https://github.com/vinayakkulkarni/tileserver-rs
+- **Version**: 2.41.5, the upstream image copied to `ghcr.io/vectormapforge/tileserver-rs` (source mirror: https://github.com/VectorMapForge/tileserver-rs)
 - **License**: MIT License
 
 ```
@@ -49,6 +50,23 @@ tileserver-rs is used for serving vector tiles (MBTiles) over HTTP.
 - **License**: BSD-3-Clause
 
 Tilemaker uses the OpenMapTiles schema configuration and Lua processing scripts.
+
+### Natural Earth
+
+- **Website**: https://www.naturalearthdata.com/ (data from https://github.com/nvkelso/natural-earth-vector, `v5.1.2`)
+- **License**: Public domain (no attribution required)
+
+The world basemap (oceans, country borders and names, `manager/public/basemap/`) is made from
+the 1:50m data by `scripts/build-basemap.py`.
+
+### OpenStreetMap data
+
+- **Website**: https://www.openstreetmap.org/copyright
+- **License**: Open Database License (ODbL) 1.0, attribution "© OpenStreetMap contributors"
+
+The regions are OSM extracts from Geofabrik, BBBike or OpenStreetMap France, and the sea in them
+is made from the water polygons of https://osmdata.openstreetmap.de/ (OSM data, same licence).
+None of them is part of this repository: they are downloaded when a region is built.
 
 ### Shortbread Schema (Optional)
 

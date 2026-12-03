@@ -45,9 +45,9 @@ volumes:
 docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml -f check.override.yml up -d --build
 ```
 
-Do not press Build in the test dashboard: `manager/server.js` starts Tilemaker with the volume
-names `osm_persistent_data` and `osm_build_temp` written in the code, so a build there writes to
-the real volume. Build a small region with the test image directly instead (step 3).
+Build in the test dashboard is safe: the dashboard gives Tilemaker the volumes mounted in its
+own container (`vmftest_data`, `vmftest_temp`), not the default names. Its log says which
+(`[build] Tilemaker: ..., volumes ...`).
 
 ## 3. Checks
 

@@ -5,13 +5,17 @@ services:
     profiles: !reset []
 
   tilemaker:
-    # Built straight from a pinned release tag, so `up` needs no clone first.
-    # .env may set TILEMAKER_VERSION (the tag), TILEMAKER_REPO (another fork of the same
-    # project), or TILEMAKER_CONTEXT (a local checkout such as ./tilemaker). See
-    # docs/dependencies.md.
+    # Built straight from a pinned release tag of the VectorMapForge mirror of
+    # systemed/tilemaker, so `up` needs no clone first. `make` falls back to upstream if the
+    # mirror lacks the tag (scripts/resolve-sources.sh). .env may set TILEMAKER_VERSION (the
+    # tag), TILEMAKER_REPO (another fork of the same project), or TILEMAKER_CONTEXT (a local
+    # checkout such as ./tilemaker). See docs/dependencies.md.
     build:
-      context: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/systemed/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
+      context: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/VectorMapForge/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
       dockerfile: Dockerfile
+      # Where the image was built from, logged by make and by the dashboard at start.
+      labels:
+        org.vectormapforge.source: ${TILEMAKER_CONTEXT:-${TILEMAKER_REPO:-https://github.com/VectorMapForge/tilemaker.git}#${TILEMAKER_VERSION:-v3.2.0}}
     image: tilemaker:local-${TILEMAKER_VERSION:-v3.2.0}
     container_name: vmf-tilemaker-build
     entrypoint: ["echo", "Tilemaker image built successfully"]
