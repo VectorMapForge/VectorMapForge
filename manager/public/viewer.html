@@ -22,7 +22,9 @@
         // region is optional — defaults to 'global' (merged multi-region style)
         const region = p.get('region') || 'global';
 
-        const styleUrl = `${window.location.origin}/styles/${region}/style.json`;
+        // ?key= is passed on: the style then gives every URL with it (see README "Access Keys").
+        const key = p.get('key');
+        const styleUrl = `${window.location.origin}/styles/${region}/style.json${key ? `?key=${encodeURIComponent(key)}` : ''}`;
 
         // Style endpoint rewrites all URLs (mbtiles://, sprite, glyphs) server-side
         const styleRes = await fetch(styleUrl);

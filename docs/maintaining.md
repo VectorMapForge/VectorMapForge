@@ -1,0 +1,92 @@
+# Maintaining VectorMapForge
+
+For whoever looks after the project and the [VectorMapForge](https://github.com/VectorMapForge)
+organization's mirrors (or runs mirrors of their own). Using VectorMapForge needs none of this:
+see the [README](../README.md) and [dependencies.md](dependencies.md).
+
+## Keeping the mirrors
+
+A fork copies the repository, branches and tags, but not release files, and GitHub's
+"Sync fork" button updates branches only. So:
+
+- `noto-sans.zip` was uploaded by hand to the `v2.0` release of `VectorMapForge/fonts`.
+- The tileserver-rs image was copied, not built, so it has the same digest as upstream
+  (amd64 and arm64):
+
+  ```bash
+  docker login ghcr.io -u <user>    # a classic token with write:packages
+  docker buildx imagetools create \
+    --tag ghcr.io/vectormapforge/tileserver-rs:2.41.5 \
+    ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5
+  ```
+
+  A new package in the organization is private: make it public in its package settings (the
+  organization must allow public packages), or a server without a login cannot pull it.
+
+## Moving to a new upstream release
+
+Bring it into the mirror first, then move the pin, and record the new commit, digest or
+checksum next to it:
+
+```bash
+# Tilemaker: push the tag, then set TILEMAKER_DEFAULT_COMMIT in scripts/resolve-sources.sh
+git clone --bare https://github.com/VectorMapForge/tilemaker.git && cd tilemaker.git
+git fetch https://github.com/systemed/tilemaker.git 'refs/tags/v3.3.0:refs/tags/v3.3.0'
+git push origin v3.3.0
+git rev-parse 'v3.3.0^{commit}'
+
+# tileserver-rs: copy the image as above, then use its digest in both compose defaults and in
+# TILESERVER_DIGEST in scripts/resolve-sources.sh
+docker buildx imagetools inspect ghcr.io/vectormapforge/tileserver-rs:2.42.0 | grep -m1 Digest
+
+# Style or fonts: push the tag (and for fonts upload the release file), then add the SHA-256
+# to STYLE_JSON_SHA256 / FONTS_ZIP_SHA256 in manager/server.js
+```
+
+## Updating a dependency
+
+1. Look up the latest release (links in [dependencies.md](dependencies.md)) and read its release notes for breaking changes.
+2. Bring the release into its mirror and change the pin where the table says, with its commit,
+   digest or checksum (see "Moving to a new upstream release" above). For Tilemaker,
+   `TILEMAKER_VERSION` in `.env` is enough on one machine; change the compose default, the
+   `server.js` fallback and `scripts/resolve-sources.sh` to update everyone.
+3. For npm packages, change `manager/package.json`, then refresh the lockfile with the pinned
+   Bun, from the `manager` folder:
+   ```bash
+   docker run --rm -v "$PWD":/app -w /app oven/bun:1.4.5-alpine bun install
+   ```
+   (This also writes `node_modules`, which git ignores.)
+4. Test as in [testing.md](testing.md), without touching the real data volume.
+5. Update [dependencies.md](dependencies.md) (the table) and this file.
+
+The style and fonts are fetched only when they are not in the data volume yet, so a new
+`OSM_BRIGHT_VERSION` reaches an existing install only after its style is removed, the mode
+restarted, and the region styles made again:
+
+```bash
+docker exec vmf-dashboard rm -rf /data/tileserver/styles/osm-bright
+make server          # or: make desktop; the start fetches the style again
+curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # region styles (log in first, see README)
+```
+
+## Notes from earlier updates
+
+### 2026-12 versions
+
+- **http-proxy-middleware 2 → 4.** Since v3, a mount path given to `app.use()` is stripped
+  before proxying, so `app.use('/data', proxy)` would send tileserver-rs `/x` instead of
+  `/data/x`. The proxy is now mounted at the root with `pathFilter: '/data'`.
+- **express 4 → 5.** `req.body` is `undefined`, not `{}`, when a request has no JSON body; the
+  four handlers that read it allow for that (`req.body ?? {}`, or `req.body?.source` in
+  `/api/refresh-source`). The `:name.ext` route patterns
+  (`/data/:id.json`, `/fonts/:fontstack/:range.pbf`, ...) work unchanged.
+- **multer 1 → 2, adm-zip 0.5 → 0.6.** No code changes: the APIs used (`multer({ dest })`,
+  `.single()`, `.fields()`, `new AdmZip()`) are the same.
+- **tileserver-rs `latest` → `2.41.5`.** The image still takes a path argument
+  (`./tileserver-rs /data`), so the command is unchanged.
+- **Server mode installs `curl` at start.** The style and fonts are fetched with `curl` on first
+  start, and the Bun Alpine image has no `curl` (neither 1.1 nor 1.4). The server command lost
+  its `apk add` on 2026-03-30 (commit `d76b2e4`), so a server set up after that, on an empty
+  volume, had no style (`/styles/*/style.json` answered 404); one set up before kept the style
+  already in its volume.
+- **`npm start`** runs `bun server.js`: the server uses `bun:sqlite` and does not run on Node.
