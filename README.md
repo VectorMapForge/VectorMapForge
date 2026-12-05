@@ -496,7 +496,7 @@ echo "TILEMAKER_CONTEXT=./tilemaker" >> .env
 make build-tilemaker
 ```
 
-All pinned versions, where they are set, and how to update them: [docs/dependencies.md](docs/dependencies.md).
+All pinned versions and where they are set: [docs/dependencies.md](docs/dependencies.md).
 
 ### Docker Compose Files
 

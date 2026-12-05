@@ -106,24 +106,3 @@ docker rmi tilemaker:vmftest
 docker compose up -d                                   # error: no configuration file
 docker compose -f docker-compose.common.yml up -d      # error: no service selected
 ```
-
-## Last run
-
-2026-12-01, macOS (amd64), Docker 28.3.2, with the versions in
-[dependencies.md](dependencies.md):
-
-- Desktop mode: `up --build` 315 s (Tilemaker v3.2.0 built from GitHub). Dashboard on Bun 1.4.5;
-  style v1.11 and fonts fetched; every public and admin endpoint answered; requests without a
-  JSON body handled (`/api/refresh-source` 200, `/api/remove` 400 "regionId required").
-- Tilemaker v3.2.0 built Monaco in 16 s; import, `/data/monaco/14/8529/5974.pbf` (103 KB),
-  `/data/global/...`, `/styles/monaco/style.json`, export (257 KB zip) and re-import all
-  answered 200. The proxy passed `/data/no-such-source/style` to tileserver-rs whole.
-- Server mode: style and fonts fetched (with `curl` now installed at start), `/api/config` gave
-  `{"buildDisabled":true}`, and `/api/update` answered 403 "Build is disabled on this instance."
-- After splitting into `docker-compose.common.yml` plus a mode file: each mode's merged config
-  (`docker compose config`) was the same as the earlier single file's, but for the profile.
-  `docker compose up -d` stopped with "no configuration file provided", and
-  `-f docker-compose.common.yml` alone with "no service selected". Server mode served the style
-  and `{"buildDisabled":true}`; desktop mode, with `PUBLIC_PORT=18070` and `ADMIN_PORT=18071` in
-  `.env`, answered on those ports (admin on 127.0.0.1 only), with the Docker CLI and socket in
-  the dashboard and `{"buildDisabled":false}`.
