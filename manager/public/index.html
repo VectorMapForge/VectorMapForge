@@ -87,6 +87,7 @@
         <div class="header">
             <h1>VectorMapForge <span style="font-weight:400;color:#666;font-size:0.7em">— Forge</span></h1>
             <div style="display:flex;gap:8px;align-items:center">
+                <a class="secondary" href="/access.html" target="_blank" style="text-decoration:none;padding:6px 14px;border-radius:4px;font-size:13px;font-weight:600;background:#f1f3f4;color:#555;border:1px solid #ddd;cursor:pointer">🔑 Access</a>
                 <a class="secondary" href="/tiles.html" target="_blank" style="text-decoration:none;padding:6px 14px;border-radius:4px;font-size:13px;font-weight:600;background:#f1f3f4;color:#555;border:1px solid #ddd;cursor:pointer">🗺 Server</a>
                 <button class="secondary" id="checkBtn" onclick="checkUpdates()">Check Updates</button>
             </div>
@@ -925,5 +926,6 @@
         loadConfig().then(() => loadSources()).then(() => fetchRegions());
         pollStatus();
     </script>
+<script src="/auth.js"></script>
 </body>
 </html>

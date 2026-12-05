@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <title>VectorMapForge — Access</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; color: #333; margin: 0; padding: 24px; }
+        .wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+        h1 { margin: 0; font-size: 22px; }
+        .card { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 16px 20px; }
+        .card h2 { margin: 0 0 10px; font-size: 16px; }
+        .muted { color: #777; font-size: 13px; line-height: 1.6; }
+        .mode { display: flex; gap: 20px; margin: 8px 0; }
+        .mode label { display: flex; gap: 6px; align-items: center; cursor: pointer; font-weight: 600; }
+        .warn { background: #fff3e0; border: 1px solid #ffb74d; color: #8a4b00; border-radius: 4px; padding: 8px 12px; font-size: 13px; margin-top: 8px; }
+        .err { background: #fdecea; border-color: #f5c2c0; color: #a12622; }
+        input[type=text], textarea { width: 100%; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; font: inherit; font-size: 13px; }
+        textarea { min-height: 54px; resize: vertical; font-family: ui-monospace, Menlo, monospace; }
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        .field label { display: block; font-size: 12px; color: #555; margin-bottom: 3px; font-weight: 600; }
+        button { padding: 7px 14px; border-radius: 5px; border: none; cursor: pointer; font-size: 13px; font-weight: 600; background: #1a73e8; color: white; }
+        button.secondary { background: #f1f3f4; color: #444; border: 1px solid #ddd; }
+        button.danger { background: #fdecea; color: #a12622; border: 1px solid #f5c2c0; }
+        .key { border: 1px solid #e3e6ea; border-radius: 6px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+        .key.off { opacity: 0.6; }
+        .key-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+        .key-name { font-weight: 700; font-size: 15px; }
+        code { font-family: ui-monospace, Menlo, monospace; background: #f4f5f7; padding: 2px 6px; border-radius: 3px; font-size: 12px; word-break: break-all; }
+        .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #e8f5e9; color: #2e7d32; font-weight: 600; }
+        .badge.off { background: #eee; color: #777; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        pre { background: #f4f5f7; border-radius: 4px; padding: 10px; font-size: 12px; overflow-x: auto; margin: 6px 0 0; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <h1>🔑 Access keys <span style="font-weight:400;color:#888;font-size:0.7em">— public port</span></h1>
+
+    <div class="card">
+        <h2>Who may use the map</h2>
+        <div class="mode">
+            <label><input type="radio" name="mode" value="open" onchange="setMode('open')"> Everyone</label>
+            <label><input type="radio" name="mode" value="keys" onchange="setMode('keys')"> Only with a key</label>
+        </div>
+        <div class="muted">
+            Applies to the public port (tiles, styles, fonts, sprites, basemap). <code>/health</code> and
+            <code>/viewer.html</code> stay open; this admin port never needs a key. Keys are kept in
+            <code>keys.json</code> in the data volume, not in exports.
+        </div>
+        <div id="modeWarn"></div>
+    </div>
+
+    <div class="card">
+        <h2>New key</h2>
+        <div class="grid">
+            <div class="field"><label>Name</label><input type="text" id="newName" placeholder="e.g. Company website"></div>
+            <div></div>
+            <div class="field">
+                <label>Allowed sites (one per line; empty = any)</label>
+                <textarea id="newSites" placeholder="https://maps.example.com&#10;*.example.com&#10;tauri://localhost"></textarea>
+            </div>
+        </div>
+        <div class="row" style="margin-top:10px"><button onclick="createKey()">+ Create key</button></div>
+        <div class="muted" style="margin-top:8px">
+            A key with sites works only on those sites (the browser's Origin); with none it works anywhere,
+            apps and servers included. The server's own address (its viewer) is always allowed. This keeps a key
+            copied from a web page from working on another site; a program outside a browser can send any header,
+            so do not treat a key in a web page or app as a secret.
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Keys</h2>
+        <div id="keys" style="display:flex;flex-direction:column;gap:10px"><div class="muted">Loading...</div></div>
+    </div>
+
+    <div class="card">
+        <h2>Using a key</h2>
+        <div class="muted">Web page (MapLibre): put the key on the style URL; the tiles, fonts and sprites it lists carry it too.</div>
+        <pre id="useWeb"></pre>
+        <div class="muted" style="margin-top:10px">App or server (a key without sites): send it in a header, or put it on the style URL as above.</div>
+        <pre id="useApp"></pre>
+    </div>
+</div>
+
+<script>
+    const publicBase = `${location.protocol}//${location.hostname}:8050`;
+    let state = { mode: 'open', keys: [] };
+    const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const lines = id => document.getElementById(id).value.split('\n').map(v => v.trim()).filter(Boolean);
+    const when = iso => iso ? new Date(iso).toLocaleString() : 'never';
+
+    async function api(method, url, body) {
+        const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || res.statusText);
+        return data;
+    }
+
+    async function load() {
+        state = await api('GET', '/api/access');
+        render();
+    }
+
+    function render() {
+        document.querySelectorAll('input[name=mode]').forEach(r => r.checked = r.value === state.mode);
+        const enabled = state.keys.filter(k => k.enabled).length;
+        let warn = '';
+        if (state.broken) warn += `<div class="warn err">keys.json could not be read and was moved to <code>${esc(state.broken)}</code>. Until keys are set again, the public port refuses every request.</div>`;
+        if (state.mode === 'keys' && !enabled) warn += `<div class="warn">No key is enabled: the public port refuses every map request.</div>`;
+        document.getElementById('modeWarn').innerHTML = warn;
+
+        const box = document.getElementById('keys');
+        box.innerHTML = state.keys.length ? state.keys.map(k => `
+            <div class="key ${k.enabled ? '' : 'off'}">
+                <div class="key-head">
+                    <span class="key-name">${esc(k.name)}</span>
+                    <span class="badge ${k.enabled ? '' : 'off'}">${k.enabled ? 'enabled' : 'disabled'}</span>
+                    <code>${esc(k.key)}</code>
+                    <button class="secondary" onclick="copy('${k.key}')">Copy</button>
+                </div>
+                <div class="grid">
+                    <div class="field"><label>Allowed sites</label><textarea id="sites-${k.key}">${esc((k.sites || []).join('\n'))}</textarea></div>
+                </div>
+                <div class="row">
+                    <button class="secondary" onclick="saveKey('${k.key}')">Save limits</button>
+                    <button class="secondary" onclick="toggleKey('${k.key}', ${!k.enabled})">${k.enabled ? 'Disable' : 'Enable'}</button>
+                    <button class="secondary" onclick="renameKey('${k.key}')">Rename</button>
+                    <button class="danger" onclick="deleteKey('${k.key}')">Delete</button>
+                    <span class="muted">created ${when(k.created)} · last used ${when(k.lastUsed)}</span>
+                </div>
+            </div>`).join('') : '<div class="muted">No keys yet.</div>';
+
+        const sample = state.keys.find(k => k.enabled)?.key || 'YOUR-KEY';
+        document.getElementById('useWeb').textContent =
+`new maplibregl.Map({
+  container: 'map',
+  style: '${publicBase}/styles/global/style.json?key=${sample}',
+});
+// Built-in viewer: ${publicBase}/viewer.html?region=global&key=${sample}`;
+        document.getElementById('useApp').textContent =
+`curl -H 'Authorization: Bearer ${sample}' \\
+  ${publicBase}/styles/global/style.json`;
+    }
+
+    async function setMode(mode) {
+        if (mode === 'keys' && !state.keys.some(k => k.enabled) &&
+            !confirm('No key is enabled yet: the public map will refuse everyone until you create one. Continue?')) return render();
+        try { await api('PUT', '/api/access', { mode }); await load(); } catch (e) { alert(e.message); render(); }
+    }
+    async function createKey() {
+        try {
+            const k = await api('POST', '/api/access/keys', { name: document.getElementById('newName').value, sites: lines('newSites') });
+            ['newName', 'newSites'].forEach(id => document.getElementById(id).value = '');
+            await load();
+            copy(k.key, true);
+        } catch (e) { alert(e.message); }
+    }
+    async function saveKey(key) {
+        try { await api('PATCH', `/api/access/keys/${key}`, { sites: lines(`sites-${key}`) }); await load(); }
+        catch (e) { alert(e.message); }
+    }
+    async function toggleKey(key, enabled) {
+        try { await api('PATCH', `/api/access/keys/${key}`, { enabled }); await load(); } catch (e) { alert(e.message); }
+    }
+    async function renameKey(key) {
+        const name = prompt('New name', state.keys.find(k => k.key === key)?.name || '');
+        if (name === null) return;
+        try { await api('PATCH', `/api/access/keys/${key}`, { name }); await load(); } catch (e) { alert(e.message); }
+    }
+    async function deleteKey(key) {
+        if (!confirm('Delete this key? Maps using it stop working at once.')) return;
+        try { await api('DELETE', `/api/access/keys/${key}`); await load(); } catch (e) { alert(e.message); }
+    }
+    function copy(text, created) {
+        navigator.clipboard?.writeText(text).then(
+            () => created && alert('Key created and copied to the clipboard.'),
+            () => created && alert(`Key created: ${text}`));
+    }
+    load().catch(e => document.getElementById('keys').innerHTML = `<div class="warn err">${esc(e.message)}</div>`);
+</script>
+<script src="/auth.js"></script>
+</body>
+</html>

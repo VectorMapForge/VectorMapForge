@@ -343,7 +343,8 @@ function dataBounds(id, { withSea = false } = {}) {
 function globalDataBounds() {
   const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
   const all = (fs.existsSync(mbtilesDir) ? fs.readdirSync(mbtilesDir) : [])
-    .filter(f => f.endsWith('.mbtiles') && f !== 'global.mbtiles')
+    // Not a build's unfinished file (<id>_temp.mbtiles), which Tilemaker holds locked.
+    .filter(f => f.endsWith('.mbtiles') && f !== 'global.mbtiles' && !f.endsWith('_temp.mbtiles'))
     .map(f => dataBounds(f.replace('.mbtiles', '')))
     .filter(Boolean);
   if (!all.length) return null;
@@ -736,13 +737,117 @@ function getPublicOrigin(req) {
   return PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
 }
 
+// ── Access keys ───────────────────────────────────────────────────────────────
+// Who may use the public port. "open" (the default) lets everyone in, as before; "keys" lets
+// in only requests with an enabled key, given as ?key=, `Authorization: Bearer <key>` or
+// `X-API-Key: <key>`. A key may be limited to sites (the browser's Origin, or Referer when
+// there is none); without sites it works anywhere. The site is what the client says about
+// itself: it keeps a key copied from a web page from working on another site, but a program
+// outside a browser can send any header.
+// Kept in keys.json in the data volume, apart from db.json; not in exports. The admin port
+// needs no key. See README "Access Keys".
+const ACCESS_PATH = path.join(DATA_DIR, 'keys.json');
+const OPEN_PATHS = new Set(['/health', '/favicon.ico', '/favicon.svg', '/viewer.html']);
+let access = { mode: 'open', keys: [] };
+try {
+  const saved = JSON.parse(fs.readFileSync(ACCESS_PATH, 'utf8'));
+  access = { mode: saved.mode === 'keys' ? 'keys' : 'open', keys: Array.isArray(saved.keys) ? saved.keys : [] };
+} catch (e) {
+  if (e.code !== 'ENOENT') {
+    // Unreadable: refuse everyone rather than open the map, and keep the file aside so a
+    // change in the dashboard does not overwrite it.
+    const aside = `${ACCESS_PATH}.unreadable-${Date.now()}`;
+    try { fs.renameSync(ACCESS_PATH, aside); } catch {}
+    console.error(`[access] ${ACCESS_PATH} could not be read (${e.message}); moved to ${aside}. The public port refuses every request until keys are set again.`);
+    access = { mode: 'keys', keys: [], broken: aside };
+  }
+}
+console.log(`[access] public port: ${access.mode === 'keys' ? `keys only (${access.keys.filter(k => k.enabled).length} enabled)` : 'open to everyone'}`);
+
+function saveAccess() {
+  const { mode, keys } = access;
+  const tmp = `${ACCESS_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify({ mode, keys }, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, ACCESS_PATH);
+}
+// Last use is kept in memory and written at most once a minute.
+let accessDirty = false;
+setInterval(() => { if (accessDirty) { accessDirty = false; try { saveAccess(); } catch (e) { console.error('[access]', e.message); } } }, 60000).unref();
+
+// A site entry is an origin (https://maps.example.com, tauri://localhost), a host name that
+// matches it with any scheme and port (example.com), or either with "*." for its subdomains.
+function siteMatches(entry, origin) {
+  let u;
+  try { u = new URL(origin); } catch { return false; }
+  const e = entry.toLowerCase();
+  const hostMatches = (pattern, host) =>
+    pattern.startsWith('*.') ? host.endsWith(pattern.slice(1)) : host === pattern;
+  if (!e.includes('://')) return hostMatches(e, u.hostname);
+  const [scheme, rest] = e.split('://');
+  if (`${scheme}:` !== u.protocol) return false;
+  const [host, port] = rest.replace(/\/.*$/, '').split(':');
+  if (!hostMatches(host, u.hostname)) return false;
+  return (port || '') === (u.port || '');
+}
+function requestOrigin(req) {
+  if (req.get('origin') && req.get('origin') !== 'null') return req.get('origin');
+  try { return new URL(req.get('referer')).origin; } catch { return null; }
+}
+function requestKey(req) {
+  if (typeof req.query.key === 'string' && req.query.key) return { key: req.query.key, inQuery: true };
+  const auth = req.get('authorization');
+  if (auth && /^bearer\s+/i.test(auth)) return { key: auth.replace(/^bearer\s+/i, '').trim() };
+  if (req.get('x-api-key')) return { key: req.get('x-api-key').trim() };
+  return null;
+}
+
+// Public port only: the admin port marks its requests (req.fromAdminPort) and is not checked.
+function checkAccess(req, res, next) {
+  if (req.fromAdminPort || access.mode !== 'keys' || req.method === 'OPTIONS' || OPEN_PATHS.has(req.path)) return next();
+  const given = requestKey(req);
+  if (!given) return res.status(401).json({ error: 'An access key is required (?key=, Authorization: Bearer, or X-API-Key)' });
+  const entry = access.keys.find(k => k.key === given.key);
+  if (!entry || !entry.enabled) return res.status(401).json({ error: 'Unknown or disabled access key' });
+  const sites = entry.sites || [];
+  if (sites.length) {
+    // The server's own address (its viewer) is always allowed.
+    const origin = requestOrigin(req);
+    const ok = origin && (origin === getPublicOrigin(req) || sites.some(s => siteMatches(s, origin)));
+    if (!ok) return res.status(403).json({ error: `This key is not allowed from ${origin || 'a request that names no site'}` });
+  }
+  const now = new Date().toISOString();
+  if (!entry.lastUsed || now.slice(0, 16) !== entry.lastUsed.slice(0, 16)) { entry.lastUsed = now; accessDirty = true; }
+  if (given.inQuery) req.accessKey = given.key;
+  next();
+}
+// The URLs a style or TileJSON gives out carry the key it was asked for with, so a map that
+// opens style.json?key=... gets its tiles, fonts and sprites with it too.
+function withKey(req, url) {
+  return req.accessKey ? `${url}${url.includes('?') ? '&' : '?'}key=${encodeURIComponent(req.accessKey)}` : url;
+}
+// Behind keys, responses are not for shared caches (a CDN would keep serving a revoked key).
+function cacheFor(seconds) {
+  return access.mode === 'keys' ? `private, max-age=${seconds}` : `public, max-age=${seconds}`;
+}
+
 // ── Public app ────────────────────────────────────────────────────────────────
 const publicApp = express();
 // Honor X-Forwarded-Proto/Host from the TLS-terminating proxy (Cloudflare Tunnel, NPM)
 // so generated URLs in style.json/TileJSON use the client-facing https origin.
 // Spoofed headers only affect the spoofer's own response, so blanket trust is acceptable.
 publicApp.set('trust proxy', true);
-publicApp.use((req, res, next) => { res.setHeader('Access-Control-Allow-Origin', '*'); next(); });
+publicApp.use((req, res, next) => {
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  if (req.method === 'OPTIONS') {
+    // A browser asks first when a page sends the key in a header.
+    res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, X-API-Key');
+    res.setHeader('Access-Control-Max-Age', '86400');
+    return res.status(204).end();
+  }
+  next();
+});
+publicApp.use(checkAccess);
 
 const tileserverUrl = process.env.TILESERVER_URL || 'http://localhost:8080';
 
@@ -750,7 +855,9 @@ publicApp.get('/favicon.ico', (req, res) => res.redirect('/favicon.svg'));
 publicApp.get('/favicon.svg',  (req, res) => res.sendFile(path.join(__dirname, 'public/favicon.svg')));
 publicApp.get('/viewer.html',  (req, res) => res.sendFile(path.join(__dirname, 'public/viewer.html')));
 publicApp.get('/health', (req, res) => res.json({ status: 'healthy', timestamp: new Date().toISOString() }));
-publicApp.use('/sprites', express.static(path.join(__dirname, 'public/sprites')));
+publicApp.use('/sprites', express.static(path.join(__dirname, 'public/sprites'), {
+  setHeaders: res => res.setHeader('Cache-Control', cacheFor(86400)),
+}));
 // Where built regions carry their own sea: the basemap's coarse sea is hidden there
 // (basemap-coverage), so its coastline does not cover the region's land.
 publicApp.get('/basemap/coverage.geojson', (req, res) => {
@@ -763,7 +870,9 @@ publicApp.get('/basemap/coverage.geojson', (req, res) => {
   res.set('Cache-Control', 'no-cache');
   res.json({ type: 'FeatureCollection', features });
 });
-publicApp.use('/basemap', express.static(path.join(__dirname, 'public/basemap'), { maxAge: '1d' }));
+publicApp.use('/basemap', express.static(path.join(__dirname, 'public/basemap'), {
+  setHeaders: res => res.setHeader('Cache-Control', cacheFor(86400)),
+}));
 
 // Global merged tile endpoint — queries all loaded MBTiles in sequence, returns first match.
 // Enables seamless cross-region maps without per-region style switching.
@@ -773,7 +882,7 @@ publicApp.get('/data/global.json', (req, res) => {
     tilejson: '3.0.0',
     id: 'global',
     name: 'Global (all regions merged)',
-    tiles: [`${origin}/data/global/{z}/{x}/{y}.pbf`],
+    tiles: [withKey(req, `${origin}/data/global/{z}/{x}/{y}.pbf`)],
     minzoom: 0,
     maxzoom: 14,
     format: 'pbf',
@@ -816,7 +925,7 @@ publicApp.get('/data/global/:z/:x/:y.pbf', (req, res) => {
 
   res.set('Content-Type', 'application/x-protobuf');
   res.set('Content-Encoding', 'gzip');
-  res.set('Cache-Control', 'public, max-age=86400');
+  res.set('Cache-Control', cacheFor(86400));
 
   const largestTile = tileBuffers.reduce((largest, current) => 
     current.length > largest.length ? current : largest
@@ -839,7 +948,7 @@ publicApp.get('/data/:id.json', (req, res) => {
       minzoom:     parseInt(meta.minzoom) || 0,
       maxzoom:     parseInt(meta.maxzoom) || 14,
       format:      meta.format || 'pbf',
-      tiles:       [`${origin}/data/${req.params.id}/{z}/{x}/{y}.pbf`],
+      tiles:       [withKey(req, `${origin}/data/${req.params.id}/{z}/{x}/{y}.pbf`)],
       ...extentFields(dataBounds(req.params.id),
         meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
         meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
@@ -860,7 +969,7 @@ publicApp.get('/data/:id/:z/:x/:y.pbf', (req, res) => {
     if (!row) return res.status(204).end();
     res.set('Content-Type', 'application/x-protobuf');
     res.set('Content-Encoding', 'gzip');
-    res.set('Cache-Control', 'public, max-age=86400');
+    res.set('Cache-Control', cacheFor(86400));
     res.send(Buffer.from(row.tile_data));
   } catch (e) { res.status(500).send(e.message); }
 });
@@ -869,7 +978,7 @@ publicApp.get('/data/:id/:z/:x/:y.pbf', (req, res) => {
 // (public domain; manager/public/basemap, made by scripts/build-basemap.py). Without it a map
 // is blank around the regions. It is coarse (1:50m), so it fades out as one zooms in and the
 // region's own data takes over. Added when a style is served, so existing styles get it too.
-function addBasemap(style, origin) {
+function addBasemap(style, origin, req) {
   if (!Array.isArray(style.layers) || style.sources?.['basemap-ocean']) return style;
   const fade = (from, to) => ['interpolate', ['linear'], ['zoom'], from, 1, to, 0];
   const water = style.layers.find(l => l.id === 'water')?.paint?.['fill-color'] || 'hsl(210, 67%, 85%)';
@@ -877,7 +986,7 @@ function addBasemap(style, origin) {
   const land = style.layers.find(l => l.type === 'background')?.paint?.['background-color'] || '#f8f4f0';
   for (const name of ['ocean', 'borders', 'country-labels', 'coverage']) {
     style.sources[`basemap-${name === 'country-labels' ? 'labels' : name}`] =
-      { type: 'geojson', data: `${origin}/basemap/${name}.geojson` };
+      { type: 'geojson', data: withKey(req, `${origin}/basemap/${name}.geojson`) };
   }
   const below = [
     { id: 'basemap-ocean', type: 'fill', source: 'basemap-ocean', maxzoom: 12,
@@ -912,12 +1021,12 @@ publicApp.get('/styles/:id/style.json', (req, res) => {
     const origin = getPublicOrigin(req);
     for (const src of Object.values(style.sources || {})) {
       if (typeof src.url === 'string' && src.url.startsWith('mbtiles://')) {
-        src.url = `${origin}/data/${src.url.slice('mbtiles://'.length)}.json`;
+        src.url = withKey(req, `${origin}/data/${src.url.slice('mbtiles://'.length)}.json`);
       }
     }
-    if (style.sprite) style.sprite = `${origin}/sprites/sprite`;
-    style.glyphs = `${origin}/fonts/{fontstack}/{range}.pbf`;
-    res.json(addBasemap(style, origin));
+    if (style.sprite) style.sprite = withKey(req, `${origin}/sprites/sprite`);
+    style.glyphs = withKey(req, `${origin}/fonts/{fontstack}/{range}.pbf`);
+    res.json(addBasemap(style, origin, req));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
@@ -925,7 +1034,7 @@ publicApp.get('/fonts/:fontstack/:range.pbf', (req, res) => {
   const fontPath = path.join(TILESERVER_ROOT, 'fonts', req.params.fontstack, `${req.params.range}.pbf`);
   if (!fs.existsSync(fontPath)) return res.status(404).send('Font not found');
   res.set('Content-Type', 'application/x-protobuf');
-  res.set('Cache-Control', 'public, max-age=86400');
+  res.set('Cache-Control', cacheFor(86400));
   res.sendFile(fontPath);
 });
 
@@ -936,7 +1045,7 @@ publicApp.get('/data.json', (req, res) => {
   sources.push({
     tilejson: '3.0.0',
     id: 'global',
-    tiles: [`${origin}/data/global/{z}/{x}/{y}.pbf`],
+    tiles: [withKey(req, `${origin}/data/global/{z}/{x}/{y}.pbf`)],
     name: 'Global (all regions merged)',
     attribution: '© OpenStreetMap contributors',
     minzoom: 0,
@@ -947,7 +1056,7 @@ publicApp.get('/data.json', (req, res) => {
   const mbtilesDir = path.join(DATA_DIR, 'mbtiles');
   if (fs.existsSync(mbtilesDir)) {
     for (const file of fs.readdirSync(mbtilesDir)) {
-      if (!file.endsWith('.mbtiles') || file === 'global.mbtiles') continue;
+      if (!file.endsWith('.mbtiles') || file === 'global.mbtiles' || file.endsWith('_temp.mbtiles')) continue;
       const id = file.replace('.mbtiles', '');
       try {
         const mdb = getMbtilesDb(id);
@@ -957,7 +1066,7 @@ publicApp.get('/data.json', (req, res) => {
         sources.push({
           tilejson: '3.0.0',
           id: id,
-          tiles: [`${origin}/data/${id}/{z}/{x}/{y}.pbf`],
+          tiles: [withKey(req, `${origin}/data/${id}/{z}/{x}/{y}.pbf`)],
           name: meta.name || id,
           description: meta.description || '',
           attribution: meta.attribution || '© OpenStreetMap contributors',
@@ -982,16 +1091,209 @@ publicApp.use(createProxyMiddleware({
   pathFilter: '/data'
 }));
 
+// ── Admin login ───────────────────────────────────────────────────────────────
+// Everything on the admin port needs a login, so the port stays safe if it is ever opened
+// beyond 127.0.0.1 (ADMIN_BIND). The account is kept in admin.json in the data volume; the
+// first start makes admin@example.com / changeme, which must be changed at the first login
+// (until then only the account page works). Forgotten password: delete admin.json and
+// restart, which brings the default back. Sessions live in memory: a restart logs everyone out.
+const ADMIN_PATH = path.join(DATA_DIR, 'admin.json');
+const DEFAULT_ADMIN_EMAIL = 'admin@example.com';
+const DEFAULT_ADMIN_PASSWORD = 'changeme';
+const SESSION_COOKIE = 'vmf_session';
+const SESSION_DAYS = 7;
+const nodeCrypto = require('crypto');
+
+function hashPassword(password, salt = nodeCrypto.randomBytes(16).toString('hex')) {
+  return { salt, hash: nodeCrypto.scryptSync(password, salt, 64).toString('hex') };
+}
+function passwordMatches(password, account) {
+  const given = Buffer.from(hashPassword(password, account.salt).hash, 'hex');
+  const kept = Buffer.from(account.hash, 'hex');
+  return given.length === kept.length && nodeCrypto.timingSafeEqual(given, kept);
+}
+function saveAdmin() {
+  const tmp = `${ADMIN_PATH}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(admin, null, 2), { mode: 0o600 });
+  fs.renameSync(tmp, ADMIN_PATH);
+}
+let admin;
+try {
+  admin = JSON.parse(fs.readFileSync(ADMIN_PATH, 'utf8'));
+  if (!admin.email || !admin.hash || !admin.salt) throw new Error('incomplete account');
+} catch (e) {
+  if (e.code !== 'ENOENT') {
+    const aside = `${ADMIN_PATH}.unreadable-${Date.now()}`;
+    try { fs.renameSync(ADMIN_PATH, aside); } catch {}
+    console.error(`[admin] ${ADMIN_PATH} could not be read (${e.message}); moved to ${aside}`);
+  }
+  admin = { email: DEFAULT_ADMIN_EMAIL, ...hashPassword(DEFAULT_ADMIN_PASSWORD), mustChange: true };
+  saveAdmin();
+  console.log(`[admin] login: ${DEFAULT_ADMIN_EMAIL} / ${DEFAULT_ADMIN_PASSWORD} (to be changed at the first login)`);
+}
+
+const sessions = new Map(); // token → expiry (ms)
+function sessionOf(req) {
+  const token = (req.get('cookie') || '').split(/;\s*/).find(c => c.startsWith(`${SESSION_COOKIE}=`))?.slice(SESSION_COOKIE.length + 1);
+  const expiry = token && sessions.get(token);
+  if (!expiry) return null;
+  if (expiry < Date.now()) { sessions.delete(token); return null; }
+  sessions.set(token, Date.now() + SESSION_DAYS * 86400000);
+  return token;
+}
+function setSessionCookie(req, res, token, maxAgeSeconds) {
+  res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAgeSeconds}${req.secure ? '; Secure' : ''}`);
+}
+// Failed logins: 10 from one address, or 100 from all together, in 15 minutes, then wait.
+// The overall limit holds when addresses cannot be told apart or are made up (the address
+// comes from X-Forwarded-For behind a proxy, which a client can fill in itself).
+const loginFailures = new Map();
+const ALL_ADDRESSES = '*';
+function tooManyFailures(ip) {
+  const over = (key, limit) => { const f = loginFailures.get(key); return f && f.until > Date.now() && f.count >= limit; };
+  return over(ip, 10) || over(ALL_ADDRESSES, 100);
+}
+function noteFailure(ip) {
+  for (const key of [ip, ALL_ADDRESSES]) {
+    const f = loginFailures.get(key);
+    if (!f || f.until < Date.now()) loginFailures.set(key, { count: 1, until: Date.now() + 15 * 60000 });
+    else f.count++;
+  }
+  if (loginFailures.size > 10000) for (const [k, f] of loginFailures) if (f.until < Date.now()) loginFailures.delete(k);
+}
+
+// What works without a login, and what works before the default password is changed.
+const AUTH_FREE = new Set(['/login.html', '/favicon.svg', '/favicon.ico', '/api/health', '/api/auth/login', '/api/auth/me']);
+const BEFORE_CHANGE = new Set(['/account.html', '/auth.js', '/api/auth/account', '/api/auth/logout']);
+function requireLogin(req, res, next) {
+  if (AUTH_FREE.has(req.path)) return next();
+  const wantsPage = req.method === 'GET' && !req.path.startsWith('/api/') && (req.get('accept') || '').includes('text/html');
+  if (!sessionOf(req)) {
+    if (wantsPage) return res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`);
+    return res.status(401).json({ error: 'Login required' });
+  }
+  if (admin.mustChange && !BEFORE_CHANGE.has(req.path)) {
+    if (wantsPage) return res.redirect('/account.html');
+    return res.status(403).json({ error: 'Change the default login first', mustChange: true });
+  }
+  next();
+}
+
 // ── Admin app ─────────────────────────────────────────────────────────────────
 const adminApp = express();
-adminApp.use((req, res, next) => { res.setHeader('Access-Control-Allow-Origin', '*'); next(); });
+adminApp.set('trust proxy', true);
 adminApp.use(express.json());
+adminApp.use(requireLogin);
 adminApp.get('/api/health', (req, res) => res.json({ status: 'healthy', timestamp: new Date().toISOString() }));
 
+adminApp.post('/api/auth/login', (req, res) => {
+  const ip = req.ip;
+  if (tooManyFailures(ip)) return res.status(429).json({ error: 'Too many failed logins; try again in 15 minutes' });
+  const { email, password } = req.body ?? {};
+  if (typeof email !== 'string' || typeof password !== 'string'
+      || email.trim().toLowerCase() !== admin.email.toLowerCase() || !passwordMatches(password, admin)) {
+    noteFailure(ip);
+    console.warn(`[admin] failed login from ${ip}`);
+    return res.status(401).json({ error: 'Wrong email or password' });
+  }
+  loginFailures.delete(ip);
+  const token = nodeCrypto.randomBytes(32).toString('hex');
+  sessions.set(token, Date.now() + SESSION_DAYS * 86400000);
+  setSessionCookie(req, res, token, SESSION_DAYS * 86400);
+  res.json({ ok: true, mustChange: !!admin.mustChange });
+});
+adminApp.post('/api/auth/logout', (req, res) => {
+  const token = sessionOf(req);
+  if (token) sessions.delete(token);
+  setSessionCookie(req, res, '', 0);
+  res.json({ ok: true });
+});
+adminApp.get('/api/auth/me', (req, res) => {
+  if (!sessionOf(req)) return res.status(401).json({ loggedIn: false });
+  res.json({ loggedIn: true, email: admin.email, mustChange: !!admin.mustChange });
+});
+// Changes the email and/or password; needs the current password. Other sessions end.
+adminApp.put('/api/auth/account', (req, res) => {
+  const { currentPassword, email, newPassword } = req.body ?? {};
+  if (typeof currentPassword !== 'string' || !passwordMatches(currentPassword, admin))
+    return res.status(400).json({ error: 'The current password is wrong' });
+  const nextEmail = typeof email === 'string' && email.trim() ? email.trim() : admin.email;
+  if (!/^[^\s@]+@[^\s@]+$/.test(nextEmail)) return res.status(400).json({ error: 'Not an email address' });
+  if (newPassword !== undefined && newPassword !== '') {
+    if (typeof newPassword !== 'string' || newPassword.length < 8) return res.status(400).json({ error: 'The new password needs at least 8 characters' });
+    if (newPassword === DEFAULT_ADMIN_PASSWORD || newPassword === currentPassword) return res.status(400).json({ error: 'Choose a password other than the current or default one' });
+  } else if (admin.mustChange) {
+    return res.status(400).json({ error: 'Set a new password' });
+  }
+  if (admin.mustChange && nextEmail.toLowerCase() === DEFAULT_ADMIN_EMAIL) return res.status(400).json({ error: 'Set your own email instead of the default one' });
+  admin.email = nextEmail;
+  if (newPassword) Object.assign(admin, hashPassword(newPassword));
+  delete admin.mustChange;
+  saveAdmin();
+  const mine = sessionOf(req);
+  for (const t of [...sessions.keys()]) if (t !== mine) sessions.delete(t);
+  console.log('[admin] account changed');
+  res.json({ ok: true, email: admin.email });
+});
+
 adminApp.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public/index.html')));
+adminApp.use((req, res, next) => { req.fromAdminPort = true; next(); });
 adminApp.use(publicApp);
 adminApp.use(express.static(path.join(__dirname, 'public')));
 adminApp.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
+
+// Access keys (see "Access keys" above).
+const SITE_RE = /^([a-z][a-z0-9+.-]*:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?$/i;
+function cleanList(list, re, what) {
+  if (list === undefined) return undefined;
+  if (!Array.isArray(list)) throw new Error(`${what} must be a list`);
+  const out = [...new Set(list.map(v => String(v).trim().replace(/\/+$/, '')).filter(Boolean))];
+  const bad = out.find(v => !re.test(v));
+  if (bad) throw new Error(`Not a valid ${what.replace(/s$/, '')}: ${bad}`);
+  return out;
+}
+adminApp.get('/api/access', (req, res) => res.json({ mode: access.mode, keys: access.keys, broken: access.broken || null }));
+adminApp.put('/api/access', (req, res) => {
+  const mode = req.body?.mode;
+  if (!['open', 'keys'].includes(mode)) return res.status(400).json({ error: 'mode must be "open" or "keys"' });
+  access.mode = mode; saveAccess();
+  console.log(`[access] public port: ${mode === 'keys' ? 'keys only' : 'open to everyone'}`);
+  res.json({ mode });
+});
+adminApp.post('/api/access/keys', (req, res) => {
+  try {
+    const entry = {
+      key: require('crypto').randomUUID(),
+      name: String(req.body?.name || '').trim().slice(0, 100) || 'Unnamed',
+      enabled: true,
+      sites: cleanList(req.body?.sites ?? [], SITE_RE, 'sites'),
+      created: new Date().toISOString(),
+      lastUsed: null,
+    };
+    access.keys.push(entry); saveAccess();
+    res.json(entry);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+adminApp.patch('/api/access/keys/:key', (req, res) => {
+  const entry = access.keys.find(k => k.key === req.params.key);
+  if (!entry) return res.status(404).json({ error: 'No such key' });
+  try {
+    const { name, enabled } = req.body ?? {};
+    const sites = cleanList(req.body?.sites, SITE_RE, 'sites');
+    if (name !== undefined) entry.name = String(name).trim().slice(0, 100) || 'Unnamed';
+    if (enabled !== undefined) entry.enabled = !!enabled;
+    if (sites) entry.sites = sites;
+    saveAccess();
+    res.json(entry);
+  } catch (e) { res.status(400).json({ error: e.message }); }
+});
+adminApp.delete('/api/access/keys/:key', (req, res) => {
+  const before = access.keys.length;
+  access.keys = access.keys.filter(k => k.key !== req.params.key);
+  if (access.keys.length === before) return res.status(404).json({ error: 'No such key' });
+  saveAccess();
+  res.json({ ok: true });
+});
 
 adminApp.get('/api/config', (req, res) => {
   res.json({ buildDisabled: BUILD_DISABLED });

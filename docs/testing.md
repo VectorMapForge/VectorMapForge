@@ -56,7 +56,15 @@ P=http://127.0.0.1:18050; A=http://127.0.0.1:18051
 curl -s -o /dev/null -w '%{http_code}\n' $P/health                     # 200
 curl -s -o /dev/null -w '%{http_code}\n' $P/styles/global/style.json   # 200 once the style is fetched
 curl -s -o /dev/null -w '%{http_code}\n' "$P/fonts/Noto%20Sans%20Regular/0-255.pbf"
-curl -s $A/api/config                                                   # {"buildDisabled":false}
+curl -s -o /dev/null -w '%{http_code}\n' $A/api/config               # 401: login first
+
+# The default login, then the account change it requires (the test volume has its own login)
+C=cookie.txt
+curl -s -c $C -H 'Content-Type: application/json' \
+  -d '{"email":"admin@example.com","password":"changeme"}' $A/api/auth/login   # {"ok":true,"mustChange":true}
+curl -s -b $C -X PUT -H 'Content-Type: application/json' \
+  -d '{"currentPassword":"changeme","email":"test@example.com","newPassword":"test-pass-1"}' $A/api/auth/account
+curl -s -b $C $A/api/config                                             # {"buildDisabled":false}
 
 # Tiles for Monaco with the test Tilemaker image, then import, serve, export, import again
 mkdir -p tiletest && cd tiletest
@@ -66,11 +74,19 @@ docker run --rm --entrypoint /usr/src/app/tilemaker -v "$PWD":/w tilemaker:vmfte
   --config=/usr/src/app/resources/config-openmaptiles.json \
   --process=/usr/src/app/resources/process-openmaptiles.lua --fast
 printf '{"regions":{"monaco":{"sourceId":"geofabrik"}}}' > db.json
-curl -s -X POST $A/api/import-files -F dbJson=@db.json -F mbtiles=@monaco.mbtiles
+curl -s -b $C -X POST $A/api/import-files -F dbJson=@db.json -F mbtiles=@monaco.mbtiles
 curl -s -o /dev/null -w '%{http_code}\n' $P/data/monaco/14/8529/5974.pbf   # 200
-curl -s -X POST $A/api/export -H 'Content-Type: application/json' \
+curl -s -b $C -X POST $A/api/export -H 'Content-Type: application/json' \
   -d '{"regionIds":["monaco"]}' -o export.zip
-curl -s -X POST $A/api/import -F file=@export.zip                         # {"ok":true,...}
+curl -s -b $C -X POST $A/api/import -F file=@export.zip                   # {"ok":true,...}
+
+# Access keys: a key limited to one site, then keys only
+K=$(curl -s -b $C -H 'Content-Type: application/json' \
+  -d '{"name":"test","sites":["https://maps.example.com"]}' $A/api/access/keys | sed 's/.*"key":"\([^"]*\)".*/\1/')
+curl -s -b $C -X PUT -H 'Content-Type: application/json' -d '{"mode":"keys"}' $A/api/access
+curl -s -o /dev/null -w '%{http_code}\n' $P/data/monaco.json                      # 401
+curl -s -o /dev/null -w '%{http_code}\n' "$P/data/monaco.json?key=$K"             # 403: no allowed origin
+curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://maps.example.com' "$P/data/monaco.json?key=$K"   # 200
 
 # /data requests Express does not serve reach tileserver-rs with their full path
 curl -s -o /dev/null $P/data/no-such-source/style

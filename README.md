@@ -91,7 +91,8 @@ open http://localhost:8051  # macOS
 # xdg-open http://localhost:8051  # Linux
 # start http://localhost:8051  # Windows
 
-# 3. Build tiles (Search "monaco" → Download/Build)
+# 3. Log in with admin@example.com / changeme, then set your own email and password
+# 4. Build tiles (Search "monaco" → Download/Build)
 ```
 
 **Requirements:** Docker Desktop (Docker Compose 2.24 or later), 4GB RAM, 10GB disk (the first
@@ -121,14 +122,18 @@ make server              # macOS/Linux
 
 **Command line (without dashboard):**
 ```bash
+# Log in (each machine has its own login; see Admin Login)
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+
 # Export from desktop
-curl -X POST http://localhost:8051/api/export \
+curl -b cookie.txt -X POST http://localhost:8051/api/export \
   -H 'Content-Type: application/json' \
   -d '{"regionIds":["monaco"]}' --output export.zip
 
-# Import to server (via SSH tunnel)
+# Import to server (via SSH tunnel; log in there the same way first)
 ssh -L 8051:localhost:8051 user@your-server
-curl -X POST http://localhost:8051/api/import -F "file=@export.zip"
+curl -b cookie.txt -X POST http://localhost:8051/api/import -F "file=@export.zip"
 ```
 
 </details>
@@ -178,6 +183,74 @@ there are two of them.
   - A region built before this has no sea of its own and still shows the coarse one: build
     it again.
 
+## Admin Login
+
+The dashboard (admin port) asks for a login, so it stays safe if the port is ever opened
+beyond this computer. The first start creates **admin@example.com / changeme**; the first
+login must set another email and a password of at least 8 characters before anything else
+works.
+
+- **Change later:** 👤 *Account* at the bottom right of the dashboard (needs the current
+  password; logs out every other session).
+- **Forgotten password:** delete the account file and restart; the default login comes back:
+  ```bash
+  docker exec vmf-dashboard rm /data/admin.json && docker restart vmf-dashboard
+  ```
+- Kept in `admin.json` in the data volume (scrypt hash, not the password). Sessions last 7 days
+  and live in memory, so a restart logs everyone out. 10 failed logins from one address block
+  it for 15 minutes.
+- Over the network, use HTTPS (a TLS proxy in front): over plain HTTP the password crosses the
+  network as it is. See [Ports](#ports) for opening the admin port.
+
+## Access Keys
+
+By default anyone who can reach the public port can use the map. **🔑 Access** in the
+dashboard switches it to **only with a key** and manages the keys: create, name, disable,
+delete, and see when each was last used.
+
+- **Key:** a random UUID (v4) made by the server; only keys listed there work.
+- **Kept** in `keys.json` in the data volume, apart from the tiles: not in exports, so a desktop's
+  keys never reach a server. Lost with the volume (`make clean`); in the volume backup.
+- **Checked** on the public port for `/data`, `/styles`, `/fonts`, `/sprites` and `/basemap`.
+  `/health` and `/viewer.html` stay open (the viewer has no data of its own). The admin port
+  needs a login instead of a key.
+- **Behind keys**, responses are marked `private` so a CDN does not keep serving a revoked key.
+
+### Sending the key
+
+| Client | How |
+|--------|-----|
+| Web page (MapLibre GL JS) | on the style URL: `style: 'https://tiles.example.com/styles/global/style.json?key=KEY'`. The style then gives every URL in it (TileJSON, tiles, fonts, sprites, basemap) with the key, so nothing else is needed. |
+| Built-in viewer | `/viewer.html?region=global&key=KEY` |
+| App or server | a header: `Authorization: Bearer KEY` or `X-API-Key: KEY` (or `?key=` on the style URL, as above) |
+
+A wrong, unknown or disabled key gets `401`; a key used where it is not allowed gets `403`.
+
+### Limiting a key to sites
+
+Each key can list **allowed sites**; with none it works anywhere. With sites, a request must
+come from one of them, as the browser names it in `Origin` (or `Referer` when there is none):
+
+- `https://maps.example.com`: exactly this origin (scheme, host and port).
+- `example.com`: this host with any scheme and port.
+- `*.example.com`: any subdomain of it (add `example.com` too for the domain itself).
+- Web-view apps (Tauri, Capacitor, Electron) have an origin of their own and can be listed the
+  same way: `tauri://localhost`, `http://tauri.localhost`, `capacitor://localhost`.
+- The server's own address is always allowed, so its viewer works with any key.
+
+Native apps (MapLibre Native on Android and iOS) and servers name no site, so they need a key
+without sites.
+
+**What this protects:** a browser cannot lie about its `Origin`, so a key copied from your web
+page does not work on another site. A program outside a browser can send any `Origin` or
+`Referer`, and a key in a web page or an app can be read by its users. Treat these keys as a way
+to know who uses the map and to cut one user off (disable the key, make a new one), not as a
+secret. For more, put rate limits in the proxy in front (Nginx Proxy Manager, Cloudflare).
+
+**Behind Nginx Proxy Manager** (tested with its headers): keys, sites and the generated
+`https://` URLs work as they are. Leave *Cache Assets* off, or it serves images without the key
+check, and give the admin host SSL, since the login cookie is sent over HTTPS only.
+
 ## Data Management
 
 ### Understanding Storage
@@ -186,7 +259,7 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 
 | Volume | Purpose | Persist? |
 |--------|---------|----------|
-| `osm_persistent_data` | MBTiles, `db.json`, source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
+| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
 | `osm_build_temp` | Tilemaker's working files during a build (desktop mode only) | Kept, but safe to delete |
 
 **Why volumes?**
@@ -199,14 +272,18 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 Use the dashboard UI or automate with API:
 
 ```bash
+# Log in first (see Admin Login), keeping the session cookie
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+
 # Export from desktop
-curl -X POST http://localhost:8051/api/export \
+curl -b cookie.txt -X POST http://localhost:8051/api/export \
   -H 'Content-Type: application/json' \
   -d '{"regionIds":["monaco","liechtenstein"]}' \
   --output my-tiles.zip
 
-# Import on server (via SSH tunnel)
-curl -X POST http://localhost:8051/api/import \
+# Import on server (via SSH tunnel, after logging in there)
+curl -b cookie.txt -X POST http://localhost:8051/api/import \
   -F "file=@my-tiles.zip"
 ```
 
@@ -232,7 +309,8 @@ docker run --rm -v osm_persistent_data:/data \
 
 ### Public Endpoints (Port 8050 by default)
 
-All endpoints accessible publicly (or from Tauri app, browser, etc.):
+All endpoints accessible publicly (or from Tauri app, browser, etc.). With access keys on,
+every endpoint but `/health` and `/viewer.html` needs a key (see [Access Keys](#access-keys)):
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -267,13 +345,24 @@ xdg-open "http://localhost:8050/viewer.html?region=monaco&lat=43.7349&lng=7.4208
 
 ### Admin API (Port 8051 by default, localhost only)
 
-The admin port serves the dashboard at `/` and also answers every public endpoint.
+The admin port serves the dashboard at `/` and also answers every public endpoint, without
+a key. Every request needs a login session (see [Admin Login](#admin-login)), except
+`/login.html`, `/api/health`, `/api/auth/login` and `/api/auth/me`.
 
 Management endpoints (not exposed to public):
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/health` | Dashboard health |
+| POST | `/api/auth/login` | Log in (`{"email":"...","password":"..."}`); sets the session cookie |
+| POST | `/api/auth/logout` | Log out |
+| GET | `/api/auth/me` | Who is logged in (`401` if no one) |
+| PUT | `/api/auth/account` | Change email and/or password (`{"currentPassword","email","newPassword"}`) |
+| GET | `/api/access` | Access mode (`open` or `keys`) and the keys |
+| PUT | `/api/access` | Set the mode (`{"mode":"keys"}`) |
+| POST | `/api/access/keys` | New key (`{"name","sites":[...]}`) |
+| PATCH | `/api/access/keys/{key}` | Change `name`, `enabled` or `sites` |
+| DELETE | `/api/access/keys/{key}` | Delete a key |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
 | GET | `/api/regions` | Regions list with status (`?source=geofabrik`, `bbbike` or `osmfr`) |
@@ -292,7 +381,14 @@ Management endpoints (not exposed to public):
 | GET | `/api/build-cache` | Size of the coastline data kept for builds (`coastlineBytes`) |
 | DELETE | `/api/build-cache` | Delete the coastline data (downloaded again on the next build) |
 
-JSON bodies need `Content-Type: application/json`.
+JSON bodies need `Content-Type: application/json`. From the command line, log in first and
+keep the cookie:
+
+```bash
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+curl -b cookie.txt http://localhost:8051/api/tiles
+```
 
 **Auto Features:**
 - `global.mbtiles` is automatically rebuilt after build/import completes
@@ -308,7 +404,8 @@ settings are fixed in the compose files.
 ```bash
 # Ports (see Ports below)
 PUBLIC_PORT=8050        # Public endpoint (tiles + styles + fonts); may be 127.0.0.1:8050
-ADMIN_PORT=8051         # Admin endpoint (always bound to 127.0.0.1)
+ADMIN_PORT=8051         # Admin endpoint (dashboard, login required)
+ADMIN_BIND=127.0.0.1    # Address the admin port is bound to; 0.0.0.0 opens it to the network
 
 # Run one mode with plain `docker compose` on this machine (see Docker Compose Files)
 COMPOSE_FILE=docker-compose.common.yml:docker-compose.desktop.yml
@@ -328,7 +425,7 @@ TILEMAKER_CONTEXT=./tilemaker                           # or a local checkout in
 | Port | Default | Bound to | What |
 |------|---------|----------|------|
 | Public | `8050` | every interface | tiles, styles, fonts, viewer |
-| Admin | `8051` | `127.0.0.1` only | dashboard and `/api/*`, no login |
+| Admin | `8051` | `127.0.0.1` (`ADMIN_BIND`) | dashboard and `/api/*`, login required |
 
 Both are set in `.env`, then the mode is started again (its containers are recreated with the
 new ports; data stays):
@@ -344,9 +441,12 @@ open http://localhost:8053   # the dashboard on its new port
 
 - **Public port on this machine only** (behind a reverse proxy on the same host): give the address
   too, `PUBLIC_PORT=127.0.0.1:8050`.
-- **Admin from another computer:** do not open the admin port to the network (it has no login);
-  forward it over SSH instead: `ssh -L 8051:localhost:8051 user@your-server` (use the server's
-  `ADMIN_PORT` on the right), then open `http://localhost:8051`.
+- **Admin from another computer:** the simplest is to forward it over SSH:
+  `ssh -L 8051:localhost:8051 user@your-server` (use the server's `ADMIN_PORT` on the right),
+  then open `http://localhost:8051`. To open it instead, set `ADMIN_BIND=0.0.0.0` (or the
+  proxy's address) and put it behind HTTPS (a TLS proxy such as Nginx Proxy Manager): it asks
+  for a login (see [Admin Login](#admin-login)), but over plain HTTP the password would cross
+  the network as it is.
 - **Behind a TLS proxy** (Cloudflare Tunnel, Nginx Proxy Manager): point it at the public port;
   set `PUBLIC_URL` only when generated URLs come out as `http://` (see `docker-compose.server.yml`).
 - **Inside the containers** the dashboard always listens on 3000 (public) and 3001 (admin); only

@@ -173,7 +173,7 @@ restarted, and the region styles made again:
 ```bash
 docker exec vmf-dashboard rm -rf /data/tileserver/styles/osm-bright
 make server          # or: make desktop; the start fetches the style again
-curl -X POST http://localhost:8051/api/regenerate-styles   # region styles from the new one
+curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # region styles (log in first, see README)
 ```
 
 ## Changes made for the 2026-12 versions

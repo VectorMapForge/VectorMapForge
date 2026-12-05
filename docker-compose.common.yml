@@ -30,7 +30,7 @@ services:
     # them again.
     ports:
       - "${PUBLIC_PORT:-8050}:3000"
-      - "127.0.0.1:${ADMIN_PORT:-8051}:3001"
+      - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-8051}:3001"
     volumes:
       - ./manager:/app
       - osm_persistent_data:/data
