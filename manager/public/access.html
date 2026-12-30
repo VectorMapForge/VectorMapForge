@@ -17,7 +17,7 @@
         .mode label { display: flex; gap: 6px; align-items: center; cursor: pointer; font-weight: 600; }
         .warn { background: #fff3e0; border: 1px solid #ffb74d; color: #8a4b00; border-radius: 4px; padding: 8px 12px; font-size: 13px; margin-top: 8px; }
         .err { background: #fdecea; border-color: #f5c2c0; color: #a12622; }
-        input[type=text], textarea { width: 100%; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; font: inherit; font-size: 13px; }
+        input[type=text], select, textarea { width: 100%; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; font: inherit; font-size: 13px; }
         textarea { min-height: 54px; resize: vertical; font-family: ui-monospace, Menlo, monospace; }
         .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
         .field label { display: block; font-size: 12px; color: #555; margin-bottom: 3px; font-weight: 600; }
@@ -31,6 +31,11 @@
         code { font-family: ui-monospace, Menlo, monospace; background: #f4f5f7; padding: 2px 6px; border-radius: 3px; font-size: 12px; word-break: break-all; }
         .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #e8f5e9; color: #2e7d32; font-weight: 600; }
         .badge.off { background: #eee; color: #777; }
+        .badge.expired { background: #fdecea; color: #a12622; }
+        dialog { border: none; border-radius: 8px; padding: 20px; max-width: 520px; width: calc(100% - 32px); box-shadow: 0 8px 40px rgba(0,0,0,0.3); }
+        dialog::backdrop { background: rgba(0,0,0,0.45); }
+        dialog h2 { margin: 0 0 10px; font-size: 16px; }
+        #madeKey { font-family: ui-monospace, Menlo, monospace; }
         .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
         pre { background: #f4f5f7; border-radius: 4px; padding: 10px; font-size: 12px; overflow-x: auto; margin: 6px 0 0; }
     </style>
@@ -56,8 +61,16 @@
     <div class="card">
         <h2>New key</h2>
         <div class="grid">
-            <div class="field"><label>Name</label><input type="text" id="newName" placeholder="e.g. Company website"></div>
-            <div></div>
+            <div class="field"><label for="newName">Name</label><input type="text" id="newName" placeholder="e.g. Company website"></div>
+            <div class="field"><label for="newLifetime">Works for</label>
+                <select id="newLifetime">
+                    <option value="day">1 day</option>
+                    <option value="week">1 week</option>
+                    <option value="month">1 month</option>
+                    <option value="year" selected>1 year</option>
+                    <option value="unlimited">No end</option>
+                </select>
+            </div>
             <div class="field">
                 <label>Allowed sites (one per line; empty = any)</label>
                 <textarea id="newSites" placeholder="https://maps.example.com&#10;*.example.com&#10;tauri://localhost"></textarea>
@@ -77,6 +90,12 @@
         <div id="keys" style="display:flex;flex-direction:column;gap:10px"><div class="muted">Loading...</div></div>
     </div>
 
+    <div class="card" id="trashCard" hidden>
+        <h2>Trash</h2>
+        <div class="muted" style="margin-bottom:10px">Revoked keys do not work. Each is deleted for good 30 days after it was revoked; until then it can be restored.</div>
+        <div id="trash" style="display:flex;flex-direction:column;gap:10px"></div>
+    </div>
+
     <div class="card">
         <h2>Using a key</h2>
         <div class="muted">Web page (MapLibre): put the key on the style URL; the tiles, fonts and sprites it lists carry it too.</div>
@@ -85,6 +104,19 @@
         <pre id="useApp"></pre>
     </div>
 </div>
+
+<dialog id="madeDialog">
+    <h2>Key created</h2>
+    <div class="warn" style="margin:0 0 10px">Copy it now: it is not kept here and cannot be shown again.</div>
+    <div class="row" style="flex-wrap:nowrap">
+        <input type="text" id="madeKey" readonly onfocus="this.select()">
+        <button onclick="copyKey()">Copy</button>
+    </div>
+    <div class="row" style="margin-top:14px;justify-content:space-between">
+        <span class="muted" id="madeNote"></span>
+        <button class="secondary" onclick="document.getElementById('madeDialog').close()">Done</button>
+    </div>
+</dialog>
 
 <script>
     const publicBase = `${location.protocol}//${location.hostname}:8050`;
@@ -107,34 +139,44 @@
 
     function render() {
         document.querySelectorAll('input[name=mode]').forEach(r => r.checked = r.value === state.mode);
-        const enabled = state.keys.filter(k => k.enabled).length;
+        const usable = state.keys.some(k => k.status === 'active');
         let warn = '';
         if (state.broken) warn += `<div class="warn err">keys.json could not be read and was moved to <code>${esc(state.broken)}</code>. Until keys are set again, the public port refuses every request.</div>`;
-        if (state.mode === 'keys' && !enabled) warn += `<div class="warn">No key is enabled: the public port refuses every map request.</div>`;
+        if (state.mode === 'keys' && !usable) warn += `<div class="warn">No key works at the moment: the public port refuses every map request.</div>`;
         document.getElementById('modeWarn').innerHTML = warn;
 
-        const box = document.getElementById('keys');
-        box.innerHTML = state.keys.length ? state.keys.map(k => `
-            <div class="key ${k.enabled ? '' : 'off'}">
+        const keys = state.keys.filter(k => k.status !== 'revoked');
+        const trash = state.keys.filter(k => k.status === 'revoked');
+        const head = k => `
                 <div class="key-head">
                     <span class="key-name">${esc(k.name)}</span>
-                    <span class="badge ${k.enabled ? '' : 'off'}">${k.enabled ? 'enabled' : 'disabled'}</span>
-                    <code>${esc(k.key)}</code>
-                    <button class="secondary" onclick="copy('${k.key}')">Copy</button>
-                </div>
+                    <span class="badge ${k.status === 'active' ? '' : k.status === 'expired' ? 'expired' : 'off'}">${k.status}</span>
+                    <code>…${esc(k.hint)}</code>
+                </div>`;
+        document.getElementById('keys').innerHTML = keys.map(k => `
+            <div class="key ${k.status === 'active' ? '' : 'off'}">${head(k)}
+                <div class="muted">issued ${when(k.created)} · ${k.expires ? `${k.status === 'expired' ? 'expired' : 'expires'} ${when(k.expires)}` : 'no end'} · last used ${when(k.lastUsed)}</div>
                 <div class="grid">
-                    <div class="field"><label>Allowed sites</label><textarea id="sites-${k.key}">${esc((k.sites || []).join('\n'))}</textarea></div>
+                    <div class="field"><label>Allowed sites</label><textarea id="sites-${k.id}">${esc(k.sites.join('\n'))}</textarea></div>
                 </div>
                 <div class="row">
-                    <button class="secondary" onclick="saveKey('${k.key}')">Save limits</button>
-                    <button class="secondary" onclick="toggleKey('${k.key}', ${!k.enabled})">${k.enabled ? 'Disable' : 'Enable'}</button>
-                    <button class="secondary" onclick="renameKey('${k.key}')">Rename</button>
-                    <button class="danger" onclick="deleteKey('${k.key}')">Delete</button>
-                    <span class="muted">created ${when(k.created)} · last used ${when(k.lastUsed)}</span>
+                    <button class="secondary" onclick="change('${k.id}', { sites: lines('sites-${k.id}') })">Save sites</button>
+                    <button class="secondary" onclick="renameKey('${k.id}')">Rename</button>
+                    <button class="secondary" onclick="change('${k.id}', { enabled: ${!k.enabled} })">${k.enabled ? 'Disable' : 'Enable'}</button>
+                    <button class="danger" onclick="revokeKey('${k.id}')">Revoke</button>
                 </div>
-            </div>`).join('') : '<div class="muted">No keys yet.</div>';
+            </div>`).join('') || '<div class="muted">No keys yet.</div>';
 
-        const sample = state.keys.find(k => k.enabled)?.key || 'YOUR-KEY';
+        document.getElementById('trashCard').hidden = !trash.length;
+        document.getElementById('trash').innerHTML = trash.map(k => `
+            <div class="key">${head(k)}
+                <div class="row">
+                    <button class="secondary" onclick="restoreKey('${k.id}')">Restore</button>
+                    <span class="muted">revoked ${when(k.revoked)} · deleted for good ${when(k.deleted)}</span>
+                </div>
+            </div>`).join('');
+
+        const sample = 'YOUR-KEY';
         document.getElementById('useWeb').textContent =
 `new maplibregl.Map({
   container: 'map',
@@ -147,39 +189,55 @@
     }
 
     async function setMode(mode) {
-        if (mode === 'keys' && !state.keys.some(k => k.enabled) &&
-            !confirm('No key is enabled yet: the public map will refuse everyone until you create one. Continue?')) return render();
+        if (mode === 'keys' && !state.keys.some(k => k.status === 'active') &&
+            !confirm('No key works yet: the public map will refuse everyone until you create one. Continue?')) return render();
         try { await api('PUT', '/api/access', { mode }); await load(); } catch (e) { alert(e.message); render(); }
     }
-    async function createKey() {
+    // Sends one change and shows the list as it is afterwards.
+    async function send(method, url, body) {
         try {
-            const k = await api('POST', '/api/access/keys', { name: document.getElementById('newName').value, sites: lines('newSites') });
-            ['newName', 'newSites'].forEach(id => document.getElementById(id).value = '');
+            const answer = await api(method, url, body);
             await load();
-            copy(k.key, true);
+            return answer;
         } catch (e) { alert(e.message); }
     }
-    async function saveKey(key) {
-        try { await api('PATCH', `/api/access/keys/${key}`, { sites: lines(`sites-${key}`) }); await load(); }
-        catch (e) { alert(e.message); }
+    const keyUrl = id => `/api/access/keys/${id}`;
+    const nameOf = id => state.keys.find(k => k.id === id)?.name || '';
+    const change = (id, values) => send('PATCH', keyUrl(id), values);
+
+    async function createKey() {
+        const made = await send('POST', '/api/access/keys', {
+            name: document.getElementById('newName').value,
+            lifetime: document.getElementById('newLifetime').value,
+            sites: lines('newSites'),
+        });
+        if (!made) return;
+        ['newName', 'newSites'].forEach(id => document.getElementById(id).value = '');
+        document.getElementById('madeKey').value = made.key;
+        document.getElementById('madeNote').textContent = '';
+        document.getElementById('madeDialog').showModal();
     }
-    async function toggleKey(key, enabled) {
-        try { await api('PATCH', `/api/access/keys/${key}`, { enabled }); await load(); } catch (e) { alert(e.message); }
+    // The clipboard API exists only on https and localhost; the older way works everywhere.
+    async function copyKey() {
+        const input = document.getElementById('madeKey');
+        let copied = false;
+        try { await navigator.clipboard.writeText(input.value); copied = true; } catch {
+            input.focus(); input.select();
+            copied = document.execCommand('copy');
+        }
+        document.getElementById('madeNote').textContent = copied ? 'Copied.' : 'Copying failed: select the key and copy it by hand.';
     }
-    async function renameKey(key) {
-        const name = prompt('New name', state.keys.find(k => k.key === key)?.name || '');
-        if (name === null) return;
-        try { await api('PATCH', `/api/access/keys/${key}`, { name }); await load(); } catch (e) { alert(e.message); }
+    // Out of the page once the dialog is closed, however it is closed.
+    document.getElementById('madeDialog').addEventListener('close', () => { document.getElementById('madeKey').value = ''; });
+
+    function renameKey(id) {
+        const name = prompt('New name (at most 100 characters)', nameOf(id));
+        if (name !== null) change(id, { name });
     }
-    async function deleteKey(key) {
-        if (!confirm('Delete this key? Maps using it stop working at once.')) return;
-        try { await api('DELETE', `/api/access/keys/${key}`); await load(); } catch (e) { alert(e.message); }
+    function revokeKey(id) {
+        if (confirm(`Revoke "${nameOf(id)}"? Maps using it stop working at once. It stays in the trash for 30 days and can be restored from there.`)) send('DELETE', keyUrl(id));
     }
-    function copy(text, created) {
-        navigator.clipboard?.writeText(text).then(
-            () => created && alert('Key created and copied to the clipboard.'),
-            () => created && alert(`Key created: ${text}`));
-    }
+    const restoreKey = id => send('POST', `${keyUrl(id)}/restore`);
     load().catch(e => document.getElementById('keys').innerHTML = `<div class="warn err">${esc(e.message)}</div>`);
 </script>
 <script src="/auth.js"></script>

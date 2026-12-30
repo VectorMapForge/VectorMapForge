@@ -205,10 +205,16 @@ works.
 ## Access Keys
 
 By default anyone who can reach the public port can use the map. **🔑 Access** in the
-dashboard switches it to **only with a key** and manages the keys: create, name, disable,
-delete, and see when each was last used.
+dashboard switches it to **only with a key** and manages the keys.
 
-- **Key:** a random UUID (v4) made by the server; only keys listed there work.
+- **New key:** give it a name (unique, at most 100 characters) and how long it works: 1 day,
+  1 week, 1 month, 1 year or no end. The key, a random UUID (v4), is shown **once**, to copy;
+  the server keeps only its hash, so a lost key is replaced by a new one, not looked up.
+- **List:** name, last 4 characters, when it was issued, when it expires, when it was last used.
+  Names and allowed sites can be changed, the end cannot.
+- **Disable / Enable:** switches a key off for a while; it stays in the list.
+- **Revoke:** stops a key at once and puts it in the trash. It can be restored from there for
+  30 days, then it is deleted for good.
 - **Kept** in `keys.json` in the data volume, apart from the tiles: not in exports, so a desktop's
   keys never reach a server. Lost with the volume (`make clean`); in the volume backup.
 - **Checked** on the public port for `/data`, `/styles`, `/fonts`, `/sprites` and `/basemap`.
@@ -224,7 +230,7 @@ delete, and see when each was last used.
 | Built-in viewer | `/viewer.html?region=global&key=KEY` |
 | App or server | a header: `Authorization: Bearer KEY` or `X-API-Key: KEY` (or `?key=` on the style URL, as above) |
 
-A wrong, unknown or disabled key gets `401`; a key used where it is not allowed gets `403`.
+An unknown, disabled, expired or revoked key gets `401`; a key used where it is not allowed gets `403`.
 
 ### Limiting a key to sites
 
@@ -360,9 +366,10 @@ Management endpoints (not exposed to public):
 | PUT | `/api/auth/account` | Change email and/or password (`{"currentPassword","email","newPassword"}`) |
 | GET | `/api/access` | Access mode (`open` or `keys`) and the keys |
 | PUT | `/api/access` | Set the mode (`{"mode":"keys"}`) |
-| POST | `/api/access/keys` | New key (`{"name","sites":[...]}`) |
-| PATCH | `/api/access/keys/{key}` | Change `name`, `enabled` or `sites` |
-| DELETE | `/api/access/keys/{key}` | Delete a key |
+| POST | `/api/access/keys` | New key (`{"name","lifetime":"day\|week\|month\|year\|unlimited","sites":[...]}`); the answer has the `key`, this once |
+| PATCH | `/api/access/keys/{id}` | Change `name`, `enabled` or `sites` |
+| DELETE | `/api/access/keys/{id}` | Revoke a key (to the trash for 30 days) |
+| POST | `/api/access/keys/{id}/restore` | Take a key out of the trash |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
 | GET | `/api/regions` | Regions list with status (`?source=geofabrik`, `bbbike` or `osmfr`) |

@@ -9,6 +9,7 @@ const multer = require('multer');
 const { Database } = require('bun:sqlite');
 const { gunzipSync, gzipSync } = require('zlib');
 const { createProxyMiddleware } = require('http-proxy-middleware');
+const { AccessKeys, KeyError } = require('./access-keys');
 
 const PUBLIC_PORT    = parseInt(process.env.PUBLIC_PORT || '3000');
 const ADMIN_PORT     = parseInt(process.env.ADMIN_PORT  || '3001');
@@ -745,34 +746,11 @@ function getPublicOrigin(req) {
 // itself: it keeps a key copied from a web page from working on another site, but a program
 // outside a browser can send any header.
 // Kept in keys.json in the data volume, apart from db.json; not in exports. The admin port
-// needs no key. See README "Access Keys".
-const ACCESS_PATH = path.join(DATA_DIR, 'keys.json');
+// needs no key. Rules and storage: access-keys.js. See README "Access Keys".
 const OPEN_PATHS = new Set(['/health', '/favicon.ico', '/favicon.svg', '/viewer.html']);
-let access = { mode: 'open', keys: [] };
-try {
-  const saved = JSON.parse(fs.readFileSync(ACCESS_PATH, 'utf8'));
-  access = { mode: saved.mode === 'keys' ? 'keys' : 'open', keys: Array.isArray(saved.keys) ? saved.keys : [] };
-} catch (e) {
-  if (e.code !== 'ENOENT') {
-    // Unreadable: refuse everyone rather than open the map, and keep the file aside so a
-    // change in the dashboard does not overwrite it.
-    const aside = `${ACCESS_PATH}.unreadable-${Date.now()}`;
-    try { fs.renameSync(ACCESS_PATH, aside); } catch {}
-    console.error(`[access] ${ACCESS_PATH} could not be read (${e.message}); moved to ${aside}. The public port refuses every request until keys are set again.`);
-    access = { mode: 'keys', keys: [], broken: aside };
-  }
-}
-console.log(`[access] public port: ${access.mode === 'keys' ? `keys only (${access.keys.filter(k => k.enabled).length} enabled)` : 'open to everyone'}`);
-
-function saveAccess() {
-  const { mode, keys } = access;
-  const tmp = `${ACCESS_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify({ mode, keys }, null, 2), { mode: 0o600 });
-  fs.renameSync(tmp, ACCESS_PATH);
-}
-// Last use is kept in memory and written at most once a minute.
-let accessDirty = false;
-setInterval(() => { if (accessDirty) { accessDirty = false; try { saveAccess(); } catch (e) { console.error('[access]', e.message); } } }, 60000).unref();
+const access = new AccessKeys(path.join(DATA_DIR, 'keys.json'));
+console.log(`[access] public port: ${access.mode === 'keys' ? 'keys only' : 'open to everyone'}`);
+setInterval(() => { try { access.tick(); } catch (e) { console.error('[access]', e.message); } }, 60000).unref();
 
 // A site entry is an origin (https://maps.example.com, tauri://localhost), a host name that
 // matches it with any scheme and port (example.com), or either with "*." for its subdomains.
@@ -806,8 +784,8 @@ function checkAccess(req, res, next) {
   if (req.fromAdminPort || access.mode !== 'keys' || req.method === 'OPTIONS' || OPEN_PATHS.has(req.path)) return next();
   const given = requestKey(req);
   if (!given) return res.status(401).json({ error: 'An access key is required (?key=, Authorization: Bearer, or X-API-Key)' });
-  const entry = access.keys.find(k => k.key === given.key);
-  if (!entry || !entry.enabled) return res.status(401).json({ error: 'Unknown or disabled access key' });
+  const entry = access.usable(given.key);
+  if (!entry) return res.status(401).json({ error: 'This access key is unknown, disabled, expired or revoked' });
   const sites = entry.sites || [];
   if (sites.length) {
     // The server's own address (its viewer) is always allowed.
@@ -815,8 +793,7 @@ function checkAccess(req, res, next) {
     const ok = origin && (origin === getPublicOrigin(req) || sites.some(s => siteMatches(s, origin)));
     if (!ok) return res.status(403).json({ error: `This key is not allowed from ${origin || 'a request that names no site'}` });
   }
-  const now = new Date().toISOString();
-  if (!entry.lastUsed || now.slice(0, 16) !== entry.lastUsed.slice(0, 16)) { entry.lastUsed = now; accessDirty = true; }
+  access.touch(entry);
   if (given.inQuery) req.accessKey = given.key;
   next();
 }
@@ -1243,57 +1220,22 @@ adminApp.use(express.static(path.join(__dirname, 'public')));
 adminApp.use('/api', (req, res, next) => { res.setHeader('Cache-Control', 'no-store'); next(); });
 
 // Access keys (see "Access keys" above).
-const SITE_RE = /^([a-z][a-z0-9+.-]*:\/\/)?(\*\.)?[a-z0-9.-]+(:\d+)?$/i;
-function cleanList(list, re, what) {
-  if (list === undefined) return undefined;
-  if (!Array.isArray(list)) throw new Error(`${what} must be a list`);
-  const out = [...new Set(list.map(v => String(v).trim().replace(/\/+$/, '')).filter(Boolean))];
-  const bad = out.find(v => !re.test(v));
-  if (bad) throw new Error(`Not a valid ${what.replace(/s$/, '')}: ${bad}`);
-  return out;
-}
-adminApp.get('/api/access', (req, res) => res.json({ mode: access.mode, keys: access.keys, broken: access.broken || null }));
-adminApp.put('/api/access', (req, res) => {
-  const mode = req.body?.mode;
-  if (!['open', 'keys'].includes(mode)) return res.status(400).json({ error: 'mode must be "open" or "keys"' });
-  access.mode = mode; saveAccess();
-  console.log(`[access] public port: ${mode === 'keys' ? 'keys only' : 'open to everyone'}`);
-  res.json({ mode });
-});
-adminApp.post('/api/access/keys', (req, res) => {
-  try {
-    const entry = {
-      key: require('crypto').randomUUID(),
-      name: String(req.body?.name || '').trim().slice(0, 100) || 'Unnamed',
-      enabled: true,
-      sites: cleanList(req.body?.sites ?? [], SITE_RE, 'sites'),
-      created: new Date().toISOString(),
-      lastUsed: null,
-    };
-    access.keys.push(entry); saveAccess();
-    res.json(entry);
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
-adminApp.patch('/api/access/keys/:key', (req, res) => {
-  const entry = access.keys.find(k => k.key === req.params.key);
-  if (!entry) return res.status(404).json({ error: 'No such key' });
-  try {
-    const { name, enabled } = req.body ?? {};
-    const sites = cleanList(req.body?.sites, SITE_RE, 'sites');
-    if (name !== undefined) entry.name = String(name).trim().slice(0, 100) || 'Unnamed';
-    if (enabled !== undefined) entry.enabled = !!enabled;
-    if (sites) entry.sites = sites;
-    saveAccess();
-    res.json(entry);
-  } catch (e) { res.status(400).json({ error: e.message }); }
-});
-adminApp.delete('/api/access/keys/:key', (req, res) => {
-  const before = access.keys.length;
-  access.keys = access.keys.filter(k => k.key !== req.params.key);
-  if (access.keys.length === before) return res.status(404).json({ error: 'No such key' });
-  saveAccess();
-  res.json({ ok: true });
-});
+const accessApi = handle => (req, res) => {
+  try { res.json(handle(req)); } catch (e) {
+    if (!(e instanceof KeyError)) console.error('[access]', e);
+    res.status(e.status || 500).json({ error: e instanceof KeyError ? e.message : 'The change could not be saved; see the log' });
+  }
+};
+adminApp.get('/api/access', accessApi(() => access.list()));
+adminApp.put('/api/access', accessApi(req => {
+  access.setMode(req.body?.mode);
+  console.log(`[access] public port: ${access.mode === 'keys' ? 'keys only' : 'open to everyone'}`);
+  return { mode: access.mode };
+}));
+adminApp.post('/api/access/keys', accessApi(req => access.create(req.body)));
+adminApp.patch('/api/access/keys/:id', accessApi(req => access.update(req.params.id, req.body)));
+adminApp.delete('/api/access/keys/:id', accessApi(req => access.revoke(req.params.id)));
+adminApp.post('/api/access/keys/:id/restore', accessApi(req => access.restore(req.params.id)));
 
 adminApp.get('/api/config', (req, res) => {
   res.json({ buildDisabled: BUILD_DISABLED });

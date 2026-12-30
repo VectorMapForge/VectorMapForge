@@ -28,7 +28,12 @@
 
         // Style endpoint rewrites all URLs (mbtiles://, sprite, glyphs) server-side
         const styleRes = await fetch(styleUrl);
-        const style = await styleRes.json();
+        const style = await styleRes.json().catch(() => ({}));
+        if (!styleRes.ok) {
+            // Mostly a missing or refused key: say so instead of showing an empty map.
+            document.getElementById('map').textContent = style.error || `The map could not be loaded (HTTP ${styleRes.status})`;
+            throw new Error(`style: HTTP ${styleRes.status}`);
+        }
 
         // Without a position in the URL, the view fits the data's extent from TileJSON (the
         // server gives where tiles exist, not the region's boundary with its sea).

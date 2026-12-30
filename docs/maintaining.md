@@ -85,6 +85,10 @@ curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # regio
   changes.
 - **MapLibre GL JS 4.7.1 → 5.24.2** (`manager/public/viewer.html`). Not 6: it is published as
   ES modules only and no longer takes images from `styleimagemissing`, which the viewer uses.
+- **Access keys** are kept as hashes and have an end, a unique name and a trash. An older
+  `keys.json` is changed over at the first start: its keys go on working, without an end, and
+  repeated names get a number. There is no way back: an older version does not know the hashes,
+  so after a rollback the keys have to be made again.
 
 ### 2026-12 versions
 

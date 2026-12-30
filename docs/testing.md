@@ -51,6 +51,12 @@ own container (`vmftest_data`, `vmftest_temp`), not the default names. Its log s
 
 ## 3. Checks
 
+The rules of the access keys have their own tests, which need nothing running:
+
+```bash
+docker run --rm -v "$PWD/manager":/app:ro -w /app oven/bun:1.5.0-alpine bun test
+```
+
 ```bash
 P=http://127.0.0.1:18050; A=http://127.0.0.1:18051
 curl -s -o /dev/null -w '%{http_code}\n' $P/health                     # 200
@@ -82,7 +88,7 @@ curl -s -b $C -X POST $A/api/import -F file=@export.zip                   # {"ok
 
 # Access keys: a key limited to one site, then keys only
 K=$(curl -s -b $C -H 'Content-Type: application/json' \
-  -d '{"name":"test","sites":["https://maps.example.com"]}' $A/api/access/keys | sed 's/.*"key":"\([^"]*\)".*/\1/')
+  -d '{"name":"test","lifetime":"day","sites":["https://maps.example.com"]}' $A/api/access/keys | sed 's/.*"key":"\([^"]*\)".*/\1/')
 curl -s -b $C -X PUT -H 'Content-Type: application/json' -d '{"mode":"keys"}' $A/api/access
 curl -s -o /dev/null -w '%{http_code}\n' $P/data/monaco.json                      # 401
 curl -s -o /dev/null -w '%{http_code}\n' "$P/data/monaco.json?key=$K"             # 403: no allowed origin
