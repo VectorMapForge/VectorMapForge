@@ -227,7 +227,7 @@ dashboard switches it to **only with a key** and manages the keys.
   1 week, 1 month, 1 year or no end. The key, a random UUID (v4), is shown **once**, to copy;
   the server keeps only its hash, so a lost key is replaced by a new one, not looked up.
 - **List:** name, last 4 characters, when it was issued, when it expires, when it was last used.
-  Names and allowed sites can be changed, the end cannot.
+  The name, the allowed sites and the [attribution preset](#attribution) can be changed, the end cannot.
 - **Disable / Enable:** switches a key off for a while; it stays in the list.
 - **Revoke:** stops a key at once and puts it in the trash. It can be restored from there for
   30 days, then it is deleted for good.
