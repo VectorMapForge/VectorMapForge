@@ -1,0 +1,358 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <title>VectorMapForge — Usage</title>
+    <link href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" rel="stylesheet" />
+    <style>
+        :root {
+            color-scheme: light;
+            --surface: #ffffff; --ink: #191919; --ink-2: #666666; --grid: #e7e7e7; --axis: #c2c2c2;
+            --no-key: #8a8a8a; --other: #c9c9c9; --accent: #1a73e8;
+        }
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; color: var(--ink); margin: 0; padding: 24px 24px 60px; }
+        .wrap { max-width: 1040px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+        h1 { margin: 0; font-size: 22px; }
+        h2 { margin: 0 0 4px; font-size: 16px; }
+        .card { background: var(--surface); border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 16px 20px; min-width: 0; }
+        .muted { color: var(--ink-2); font-size: 13px; line-height: 1.6; }
+        .ranges { display: flex; gap: 6px; flex-wrap: wrap; }
+        .ranges button { padding: 7px 14px; border-radius: 5px; border: 1px solid #ddd; background: #fff; color: #444; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+        .ranges button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
+        #report { display: flex; flex-direction: column; gap: 16px; transition: opacity .15s; }
+        #report.loading { opacity: .5; }
+        .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 16px; }
+        .tile b { display: block; font-size: 28px; font-weight: 600; margin: 2px 0; }
+        .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+        .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 6px 0; font-size: 12px; color: var(--ink-2); }
+        .swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
+        #chart svg { display: block; width: 100%; height: 250px; }
+        #chart text { fill: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; }
+        #chart .hit { fill: transparent; outline: none; }
+        #chart .hit:hover, #chart .hit:focus { fill: rgba(0,0,0,0.05); }
+        .scroll { overflow-x: auto; }
+        table { border-collapse: collapse; width: 100%; font-size: 13px; }
+        th { text-align: left; color: var(--ink-2); font-weight: 600; font-size: 12px; }
+        th, td { padding: 7px 10px 7px 0; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+        .num + :not(.num) { padding-left: 14px; }
+        td.name { white-space: normal; overflow-wrap: anywhere; min-width: 140px; }
+        .num { text-align: right; font-variant-numeric: tabular-nums; }
+        details { margin-top: 10px; }
+        summary { cursor: pointer; font-size: 13px; color: var(--accent); }
+        details .scroll { max-height: 300px; overflow: auto; }
+        .bar { height: 10px; border-radius: 0 4px 4px 0; background: #257de0; min-width: 2px; }
+        .reason { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; margin-top: 12px; font-size: 13px; }
+        .reason .track { grid-column: 1 / -1; }
+        #map { height: 420px; border-radius: 6px; background: #f8f4f0; margin-top: 8px; }
+        #tip { position: fixed; z-index: 10; pointer-events: none; background: #fff; border: 1px solid #ddd; border-radius: 6px; box-shadow: 0 4px 16px rgba(0,0,0,0.15); padding: 8px 10px; font-size: 12px; max-width: 280px; }
+        #tip .row { display: flex; gap: 8px; align-items: center; }
+        #tip .row b { min-width: 44px; text-align: right; }
+        #tip .key { width: 12px; height: 3px; border-radius: 2px; flex: none; }
+        #tip span:last-child { color: var(--ink-2); overflow-wrap: anywhere; }
+        .warn { background: #fff3e0; border: 1px solid #ffb74d; color: #8a4b00; border-radius: 4px; padding: 8px 12px; font-size: 13px; }
+        [hidden] { display: none !important; }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <h1>📊 Usage <span style="font-weight:400;color:#888;font-size:0.7em">— public port</span></h1>
+    <div class="ranges" id="ranges" role="group" aria-label="Time range"></div>
+    <div class="warn" id="error" role="alert" hidden></div>
+    <div id="report" hidden>
+        <div class="tiles" id="tiles"></div>
+        <div class="card">
+            <h2 id="chartTitle"></h2>
+            <div class="legend" id="legend"></div>
+            <div id="chart"></div>
+            <details><summary>Show as a table</summary><div class="scroll" id="chartTable"></div></details>
+        </div>
+        <div class="card"><h2>Keys</h2><div class="scroll" id="keys"></div></div>
+        <div class="card">
+            <h2>Where the map was looked at</h2>
+            <div class="muted" id="placesNote"></div>
+            <div class="legend" id="mapLegend"></div>
+            <div id="map"></div>
+            <details><summary>Busiest squares as a table</summary><div class="scroll" id="places"></div></details>
+        </div>
+        <div class="two">
+            <div class="card"><h2>Refused requests</h2><div id="refused"></div></div>
+            <div class="card">
+                <h2>What is recorded</h2>
+                <div class="muted">
+                    Only sums: requests and data per key and hour, reasons of refusals, and the squares of the map
+                    that were looked at. No addresses, no keys and no single requests, so where a person is or what
+                    one person did cannot be seen. Hours are kept for 30 days, days for a year.<br>
+                    Browsers and apps keep tiles for a day and do not ask for them again, so the map was looked at
+                    more often than the numbers say. This dashboard's own maps are not counted.
+                    <span id="since"></span>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<div id="tip" hidden></div>
+
+<script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script>
+    const $ = id => document.getElementById(id);
+    // Names of keys are typed in by people: everything goes in as text, never as HTML.
+    function el(tag, props = {}, ...children) {
+        const { style, ...rest } = props;
+        const e = Object.assign(document.createElement(tag), rest);
+        if (style) e.style.cssText = style;
+        e.append(...children.filter(c => c != null));
+        return e;
+    }
+    const svg = (tag, attrs, text) => {
+        const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+        for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+        if (text != null) e.textContent = text;
+        return e;
+    };
+    const full = n => n.toLocaleString();
+    const compact = n => n < 10000 ? full(n) : new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+    const size = n => {
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        let i = 0;
+        while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+        return `${i && n < 10 ? n.toFixed(1) : Math.round(n)} ${units[i]}`;
+    };
+    const percent = (part, all) => !all ? '–' : part && part / all < 0.01 ? '<1%' : `${Math.round(part / all * 100)}%`;
+    const sum = list => list.reduce((a, b) => a + b, 0);
+    const day = t => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    const date = t => new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
+    const time = t => new Date(t).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
+    const table = (heads, rows) => el('table', {},
+        el('thead', {}, el('tr', {}, ...heads.map(h => el('th', { className: h.num ? 'num' : '', scope: 'col' }, h.text ?? h)))),
+        el('tbody', {}, ...rows.map(cells => el('tr', {}, ...cells.map((c, i) => el('td', { className: heads[i].num ? 'num' : i ? '' : 'name' }, c))))));
+
+    const RANGES = { '24h': 'Last 24 hours', '7d': 'Last 7 days', '30d': 'Last 30 days', '1y': 'Last year' };
+    const REASONS = {
+        missing:  'No key was sent',
+        unknown:  'The key does not exist',
+        disabled: 'The key is disabled',
+        expired:  'The key has expired',
+        revoked:  'The key was revoked',
+        site:     'The key is not allowed on that site',
+    };
+    // A fixed order that stays apart for colour-blind readers. A key keeps its colour while the
+    // page is open, whatever range is shown.
+    const COLOURS = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2'];
+    const HEAT = ['#f28c55', '#d9641f', '#a8430d', '#6e2906'];
+    const colourOf = new Map();
+    let range = localStorage.getItem('usage-range') in RANGES ? localStorage.getItem('usage-range') : '7d';
+    let data = null;
+
+    // Beside every number that is lower than what people really saw.
+    const CACHE_NOTE = 'Client cache hits are not counted.';
+
+    const nameOf = k => !k.id ? 'Without a key' : k.name || `Deleted key …${k.id.slice(-4)}`;
+
+    // The series of the chart: the busiest keys, the others as one, and requests without a key.
+    function seriesOf(keys) {
+        const withKey = keys.filter(k => k.id && k.requests);
+        const shown = withKey.slice(0, COLOURS.length);
+        const free = () => COLOURS.find(c => ![...colourOf.values()].includes(c));
+        for (const k of shown) {
+            if (colourOf.has(k.id)) continue;
+            if (!free()) for (const id of [...colourOf.keys()]) if (!shown.some(s => s.id === id)) colourOf.delete(id);
+            colourOf.set(k.id, free());
+        }
+        const series = shown.map(k => ({ name: nameOf(k), colour: colourOf.get(k.id), values: k.series }))
+            .sort((a, b) => COLOURS.indexOf(a.colour) - COLOURS.indexOf(b.colour));
+        const rest = withKey.slice(COLOURS.length);
+        if (rest.length) series.push({ name: `${rest.length} other keys`, colour: 'var(--other)', values: data.steps.map((_, i) => sum(rest.map(k => k.series[i]))) });
+        const none = keys.find(k => !k.id && k.requests);
+        if (none) series.push({ name: nameOf(none), colour: 'var(--no-key)', values: none.series });
+        return series;
+    }
+
+    const stepLabel = t => data.step === 'hour' ? `${day(t)}, ${time(t)}` : data.step === 'week' ? `Week from ${day(t)}` : new Date(t).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+    function showTip(x, y, title, rows) {
+        const tip = $('tip');
+        tip.replaceChildren(el('div', { style: 'margin-bottom:4px;color:var(--ink-2)' }, title), ...rows.map(r =>
+            el('div', { className: 'row' }, r.colour && el('i', { className: 'key', style: `background:${r.colour}` }), el('b', {}, r.value), el('span', {}, r.name))));
+        tip.hidden = false;
+        const box = tip.getBoundingClientRect();
+        tip.style.left = `${Math.max(4, Math.min(x + 14, innerWidth - box.width - 8))}px`;
+        tip.style.top = `${Math.max(4, Math.min(y + 14, innerHeight - box.height - 8))}px`;
+    }
+    const hideTip = () => { $('tip').hidden = true; };
+
+    function niceMax(max) {
+        const power = 10 ** Math.floor(Math.log10(Math.max(max, 1)));
+        return Math.max(4, [1, 1.2, 1.6, 2, 2.4, 3.2, 4, 6, 8, 10, 12].map(m => Math.round(m * power)).find(v => v >= max && v % 4 === 0)); // four whole steps
+    }
+
+    function drawChart(series) {
+        const box = $('chart'), W = Math.max(box.clientWidth, 280), H = 250;
+        const left = 48, right = 8, top = 10, bottom = 24, n = data.steps.length;
+        const totals = data.steps.map((_, i) => sum(series.map(s => s.values[i])));
+        const max = niceMax(Math.max(...totals)), slot = (W - left - right) / n;
+        const y = v => H - bottom - v / max * (H - top - bottom);
+        const root = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': $('chartTitle').textContent });
+        for (let i = 0; i <= 4; i++) {
+            const v = max / 4 * i;
+            root.append(svg('line', { x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: i ? 'var(--grid)' : 'var(--axis)' }));
+            root.append(svg('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, max >= 10000 ? compact(v) : full(v)));
+        }
+        const width = Math.min(24, Math.max(2, slot - Math.max(2, slot * 0.25)));
+        const every = Math.ceil(n / Math.max(2, Math.floor((W - left) / 64)));
+        data.steps.forEach((t, i) => {
+            const x = left + slot * i + (slot - width) / 2;
+            const parts = series.filter(s => s.values[i]);
+            let below = 0;
+            parts.forEach((s, j) => {
+                const y0 = y(below), y1 = y(below += s.values[i]), last = j === parts.length - 1;
+                const h = Math.max(y0 - y1 - (last ? 0 : 2), 1), r = last ? Math.min(4, h, width / 2) : 0; // 2px of air between parts
+                root.append(svg('path', { fill: s.colour, d: `M${x},${y0} v${-(h - r)} q0,${-r} ${r},${-r} h${width - 2 * r} q${r},0 ${r},${r} v${h - r} z` }));
+            });
+            if ((n - 1 - i) % every === 0) root.append(svg('text', { x: Math.min(x + width / 2, W - right - 18), y: H - 7, 'text-anchor': 'middle' }, data.step === 'hour' ? time(t) : day(t)));
+            const rows = [{ value: full(totals[i]), name: 'in all' }, ...parts.map(s => ({ value: full(s.values[i]), name: s.name, colour: s.colour })).reverse()];
+            const hit = svg('rect', { class: 'hit', x: left + slot * i, y: top, width: slot, height: H - top - bottom, tabindex: 0, role: 'img', 'aria-label': `${stepLabel(t)}: ${rows.map(r => `${r.value} ${r.name}`).join(', ')}` });
+            hit.addEventListener('pointermove', e => showTip(e.clientX, e.clientY, stepLabel(t), rows));
+            hit.addEventListener('pointerleave', hideTip);
+            hit.addEventListener('focus', () => { const b = hit.getBoundingClientRect(); showTip(b.right, b.top, stepLabel(t), rows); });
+            hit.addEventListener('blur', hideTip);
+            root.append(hit);
+        });
+        box.replaceChildren(root);
+    }
+
+    function render() {
+        const { keys, refused, places } = data;
+        const requests = sum(keys.map(k => k.requests)), without = keys.find(k => !k.id)?.requests || 0;
+        const refusals = sum(Object.values(refused));
+        const tile = (label, value, note) => el('div', { className: 'card tile' }, el('div', { className: 'muted' }, label), el('b', {}, value), el('div', { className: 'muted' }, note));
+        $('tiles').replaceChildren(
+            tile('Requests', compact(requests), `Tiles, styles, fonts and icons. ${CACHE_NOTE}`),
+            tile('Data sent', size(sum(keys.map(k => k.bytes))), `Without headers. ${CACHE_NOTE}`),
+            tile('Without a key', percent(without, requests), data.mode === 'keys' ? 'From when the map was open to everyone.' : 'These stop working with "Only with a key".'),
+            tile('Refused', compact(refusals), `${percent(refusals, refusals + requests)} of everything asked for.`));
+
+        $('chartTitle').textContent = `Requests by ${data.step}`;
+        const series = seriesOf(keys);
+        $('legend').replaceChildren(...series.map(s => el('span', {}, el('i', { className: 'swatch', style: `background:${s.colour}` }), s.name)));
+        drawChart(series);
+        $('chartTable').replaceChildren(table([data.step[0].toUpperCase() + data.step.slice(1), ...series.map(s => ({ text: s.name, num: true }))],
+            data.steps.map((t, i) => [stepLabel(t), ...series.map(s => full(s.values[i]))]).reverse()));
+
+        $('keys').replaceChildren(keys.length ? table(
+            ['Name', 'Status', { text: 'Requests', num: true }, { text: 'Share', num: true }, { text: 'Data', num: true }, { text: 'Refused', num: true }, 'Last used'],
+            keys.map(k => [
+                el('span', {}, el('i', { className: 'swatch', style: `background:${!k.id ? 'var(--no-key)' : colourOf.get(k.id) || 'var(--other)'}` }), nameOf(k), k.hint ? el('span', { className: 'muted' }, ` …${k.hint}`) : null),
+                k.id ? k.status || 'deleted' : '–', full(k.requests), percent(k.requests, requests), size(k.bytes), full(k.refused),
+                k.lastUsed ? new Date(k.lastUsed).toLocaleString() : '–',
+            ])) : el('div', { className: 'muted' }, 'No requests in this time.'));
+
+        const most = Math.max(...Object.values(refused), 1);
+        $('refused').replaceChildren(...(refusals ? Object.entries(refused).sort((a, b) => b[1] - a[1]).map(([reason, n]) =>
+            el('div', { className: 'reason' }, el('span', {}, REASONS[reason] || reason), el('b', {}, full(n)), el('div', { className: 'track' }, el('div', { className: 'bar', style: `width:${n / most * 100}%` })))) :
+            [el('div', { className: 'muted' }, data.mode === 'keys' ? 'None in this time.' : 'None in this time. The map is open to everyone, so nothing is refused.')]));
+        $('since').textContent = data.since ? ` Recorded since ${date(data.since)}.` : '';
+
+        $('placesNote').textContent = `Squares of about 30 km, seen from zoom ${places.zoom} on, since ${date(places.since)}. This is what was looked at, not where people were. ${CACHE_NOTE}` +
+            (places.other ? ` ${full(places.other)} more views lie in squares beyond the 2,000 kept per day.` : '');
+        $('places').replaceChildren(places.squares.length ? table(['Place', 'Region', { text: 'Tiles', num: true }, ''],
+            places.squares.slice(0, 20).map(s => {
+                const [lng, lat] = middleOf(s);
+                return [`${lat.toFixed(2)}, ${lng.toFixed(2)}`, s.region || '–', full(s.count),
+                    el('a', { href: `/viewer.html?lat=${lat}&lng=${lng}&zoom=11`, target: '_blank', rel: 'noopener' }, 'Open')];
+            })) : el('div', { className: 'muted' }, 'Nothing was looked at closely enough in this time.'));
+        drawMap();
+    }
+
+    // ── Map ──────────────────────────────────────────────────────────────────
+    const lngOf = (x, n) => x / n * 360 - 180;
+    const latOf = (y, n) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) * 180 / Math.PI;
+    const middleOf = s => { const n = 2 ** data.places.zoom; return [lngOf(s.x + 0.5, n), latOf(s.y + 0.5, n)]; };
+    let map = null, fitted = false;
+
+    // Up to four steps, each a multiple of the one before: a few squares have most of the views.
+    function heatSteps(max) {
+        return [...new Set(HEAT.map((_, i) => Math.ceil(max ** (i / HEAT.length))))];
+    }
+
+    async function drawMap() {
+        const { squares, zoom } = data.places, n = 2 ** zoom;
+        const steps = heatSteps(squares[0]?.count || 1);
+        const colours = HEAT.slice(HEAT.length - steps.length);
+        $('mapLegend').replaceChildren(...(squares.length ? steps.map((from, i) => el('span', {}, el('i', { className: 'swatch', style: `background:${colours[i]}` }),
+            i === steps.length - 1 ? `${full(from)} or more tiles` : steps[i + 1] - 1 > from ? `${full(from)}–${full(steps[i + 1] - 1)}` : full(from))) : []));
+        if (typeof maplibregl === 'undefined') { $('map').hidden = true; return; } // the table below has the same
+        if (!map) {
+            const style = await fetch('/styles/global/style.json').then(r => r.ok ? r.json() : null).catch(() => null);
+            if (map) return; // drawn by a later call meanwhile, with the newest data
+            map = new maplibregl.Map({ container: 'map', style: style || { version: 8, sources: {}, layers: [] }, center: [0, 20], zoom: 1, dragRotate: false, attributionControl: { compact: true, customAttribution: '© OpenStreetMap contributors' } });
+            map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
+            map.on('styleimagemissing', e => { if (!map.hasImage(e.id)) map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
+            map.on('load', () => {
+                map.addSource('squares', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+                map.addLayer({ id: 'squares', type: 'fill', source: 'squares', paint: { 'fill-opacity': 0.7, 'fill-color': HEAT[0] } },
+                    map.getStyle().layers.find(l => l.type === 'symbol')?.id); // names stay readable on top
+                map.on('mousemove', 'squares', e => showTip(e.originalEvent.clientX, e.originalEvent.clientY, `${e.lngLat.lat.toFixed(2)}, ${e.lngLat.lng.toFixed(2)}`, [{ value: full(e.features[0].properties.count), name: 'tiles in this square' }]));
+                map.on('mouseleave', 'squares', hideTip);
+                drawMap();
+            });
+            return;
+        }
+        if (!map.getSource('squares')) return; // drawn once it has loaded
+        map.getSource('squares').setData({ type: 'FeatureCollection', features: squares.map(s => {
+            const [w, e, t, b] = [lngOf(s.x, n), lngOf(s.x + 1, n), latOf(s.y, n), latOf(s.y + 1, n)];
+            return { type: 'Feature', properties: { count: s.count }, geometry: { type: 'Polygon', coordinates: [[[w, b], [e, b], [e, t], [w, t], [w, b]]] } };
+        }) });
+        map.setPaintProperty('squares', 'fill-color', steps.length > 1 ? ['step', ['get', 'count'], colours[0], ...steps.slice(1).flatMap((from, i) => [from, colours[i + 1]])] : colours[0]);
+        if (!fitted && squares.length) {
+            // Where nine of ten views are: one look at a far country must not zoom the map out.
+            const bounds = new maplibregl.LngLatBounds(), views = sum(squares.map(s => s.count));
+            let seen = 0;
+            for (const s of squares) {
+                if (seen >= views * 0.9) break;
+                bounds.extend(middleOf(s));
+                seen += s.count;
+            }
+            map.fitBounds(bounds, { padding: 60, maxZoom: 7, duration: 0 });
+            fitted = true;
+        }
+    }
+
+    // ── Loading ──────────────────────────────────────────────────────────────
+    let asked = 0;
+    async function load() {
+        const mine = ++asked;
+        for (const b of $('ranges').children) b.setAttribute('aria-pressed', b.dataset.range === range);
+        $('report').classList.add('loading');
+        try {
+            const res = await fetch(`/api/usage?range=${range}&offset=${-new Date().getTimezoneOffset()}`);
+            const body = await res.json().catch(() => ({}));
+            if (mine !== asked) return; // another range was chosen meanwhile
+            if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
+            data = body;
+            $('error').hidden = true;
+            $('report').hidden = false;
+            render();
+        } catch (e) {
+            if (mine !== asked) return;
+            $('error').textContent = `The usage could not be loaded: ${e.message}`;
+            $('error').hidden = false;
+        } finally {
+            if (mine === asked) $('report').classList.remove('loading');
+        }
+    }
+    $('ranges').append(...Object.entries(RANGES).map(([id, text]) => {
+        const b = el('button', { type: 'button', onclick: () => { range = id; localStorage.setItem('usage-range', id); load(); } }, text);
+        b.dataset.range = id;
+        return b;
+    }));
+    let resized;
+    addEventListener('resize', () => { clearTimeout(resized); resized = setTimeout(() => data && drawChart(seriesOf(data.keys)), 150); });
+    setInterval(() => { if (!document.hidden) load(); }, 60000);
+    load();
+</script>
+<script src="/auth.js"></script>
+</body>
+</html>

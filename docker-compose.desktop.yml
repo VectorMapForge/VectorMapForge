@@ -30,7 +30,7 @@ services:
       - TEMP_DIR=/tmp
       - BUILD_DISABLED=false
       - TILEMAKER_IMAGE=tilemaker:local-${TILEMAKER_VERSION:-v3.2.0}
-    command: sh -c "apk add --no-cache docker-cli curl tar unzip && bun install && bun server.js"
+    command: sh -c "apk add --no-cache docker-cli curl tar unzip && bun install && exec bun server.js"
 
 volumes:
   osm_build_temp:

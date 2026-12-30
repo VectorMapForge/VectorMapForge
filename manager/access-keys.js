@@ -156,10 +156,15 @@ class AccessKeys {
     return k.enabled ? 'active' : 'disabled';
   }
 
-  // The entry of a key someone sent, if it may be used now.
-  usable(key) {
+  // The entry of a key someone sent, whatever its status.
+  find(key) {
     const hash = hashOf(key);
-    const entry = this.keys.find(k => k.hash === hash);
+    return this.keys.find(k => k.hash === hash) || null;
+  }
+
+  // The same, if the key may be used now.
+  usable(key) {
+    const entry = this.find(key);
     return entry && this.statusOf(entry) === 'active' ? entry : null;
   }
 

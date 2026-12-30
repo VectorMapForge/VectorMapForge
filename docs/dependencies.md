@@ -14,7 +14,7 @@ code. Checked against each project's latest release on 2026-12-30.
 | multer | `2.5.0` | same | npm |
 | http-proxy-middleware | `4.2.2` | same | npm |
 | adm-zip | `0.7.2` | same | npm |
-| MapLibre GL JS | `5.24.2` (2026-12-14) | `manager/public/viewer.html` | [releases](https://github.com/maplibre/maplibre-gl-js/releases), loaded by the browser from unpkg.com |
+| MapLibre GL JS | `5.24.2` (2026-12-14) | `manager/public/viewer.html`, `manager/public/usage.html` | [releases](https://github.com/maplibre/maplibre-gl-js/releases), loaded by the browser from unpkg.com |
 | Natural Earth | `v5.1.2` (1:50m) | `NE_VERSION` in `scripts/build-basemap.py`; output kept in `manager/public/basemap/` | [nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector/releases), public domain |
 | Water polygons | latest (updated daily) | `COASTLINE_URL` in `manager/server.js` | [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html), `water-polygons-split-4326.zip`, ODbL |
 

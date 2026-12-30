@@ -51,7 +51,7 @@ own container (`vmftest_data`, `vmftest_temp`), not the default names. Its log s
 
 ## 3. Checks
 
-The rules of the access keys have their own tests, which need nothing running:
+The access keys and the usage sums have their own tests, which need nothing running:
 
 ```bash
 docker run --rm -v "$PWD/manager":/app:ro -w /app oven/bun:1.5.0-alpine bun test

@@ -10,6 +10,7 @@ const { Database } = require('bun:sqlite');
 const { gunzipSync, gzipSync } = require('zlib');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const { AccessKeys, KeyError } = require('./access-keys');
+const { Usage } = require('./usage');
 
 const PUBLIC_PORT    = parseInt(process.env.PUBLIC_PORT || '3000');
 const ADMIN_PORT     = parseInt(process.env.ADMIN_PORT  || '3001');
@@ -750,7 +751,18 @@ function getPublicOrigin(req) {
 const OPEN_PATHS = new Set(['/health', '/favicon.ico', '/favicon.svg', '/viewer.html']);
 const access = new AccessKeys(path.join(DATA_DIR, 'keys.json'));
 console.log(`[access] public port: ${access.mode === 'keys' ? 'keys only' : 'open to everyone'}`);
-setInterval(() => { try { access.tick(); } catch (e) { console.error('[access]', e.message); } }, 60000).unref();
+// Sums of the requests to the public port, for the Usage page (usage.js).
+const usage = new Usage(path.join(DATA_DIR, 'usage.db'));
+setInterval(() => {
+  try { access.tick(); } catch (e) { console.error('[access]', e.message); }
+  try { usage.flush(); } catch (e) { console.error('[usage]', e.message); }
+}, 60000).unref();
+// `docker stop`: write what is still in memory.
+for (const signal of ['SIGTERM', 'SIGINT']) process.on(signal, () => {
+  try { access.tick(); } catch (e) { console.error('[access]', e.message); }
+  try { usage.close(); } catch (e) { console.error('[usage]', e.message); }
+  process.exit(0);
+});
 
 // A site entry is an origin (https://maps.example.com, tauri://localhost), a host name that
 // matches it with any scheme and port (example.com), or either with "*." for its subdomains.
@@ -779,22 +791,45 @@ function requestKey(req) {
   return null;
 }
 
-// Public port only: the admin port marks its requests (req.fromAdminPort) and is not checked.
-function checkAccess(req, res, next) {
-  if (req.fromAdminPort || access.mode !== 'keys' || req.method === 'OPTIONS' || OPEN_PATHS.has(req.path)) return next();
+// Which key a request came with, and why that key does not let it in (null if it does).
+function judgeKey(req) {
   const given = requestKey(req);
-  if (!given) return res.status(401).json({ error: 'An access key is required (?key=, Authorization: Bearer, or X-API-Key)' });
-  const entry = access.usable(given.key);
-  if (!entry) return res.status(401).json({ error: 'This access key is unknown, disabled, expired or revoked' });
+  if (!given) return { reason: 'missing' };
+  const entry = access.find(given.key);
+  if (!entry) return { reason: 'unknown' };
+  const status = access.statusOf(entry);
+  if (status !== 'active') return { entry, reason: status };
   const sites = entry.sites || [];
   if (sites.length) {
     // The server's own address (its viewer) is always allowed.
     const origin = requestOrigin(req);
     const ok = origin && (origin === getPublicOrigin(req) || sites.some(s => siteMatches(s, origin)));
-    if (!ok) return res.status(403).json({ error: `This key is not allowed from ${origin || 'a request that names no site'}` });
+    if (!ok) return { entry, reason: 'site', origin };
   }
-  access.touch(entry);
-  if (given.inQuery) req.accessKey = given.key;
+  return { entry, given, reason: null };
+}
+
+// Public port only: the admin port marks its requests (req.fromAdminPort); they are neither
+// checked nor counted. While the map is open to everyone a good key is still noted, so that
+// the Usage page shows who sends one before the map is closed to the others.
+function checkAccess(req, res, next) {
+  if (req.fromAdminPort || req.method === 'OPTIONS' || OPEN_PATHS.has(req.path)) return next();
+  const { entry, given, reason, origin } = judgeKey(req);
+  if (reason && access.mode === 'keys') {
+    usage.refused(entry?.id || '', reason);
+    if (reason === 'missing') return res.status(401).json({ error: 'An access key is required (?key=, Authorization: Bearer, or X-API-Key)' });
+    if (reason === 'site') return res.status(403).json({ error: `This key is not allowed from ${origin || 'a request that names no site'}` });
+    return res.status(401).json({ error: 'This access key is unknown, disabled, expired or revoked' });
+  }
+  if (!reason) {
+    access.touch(entry);
+    if (given.inQuery) req.accessKey = given.key;
+  }
+  const { path } = req;
+  res.on('finish', () => {
+    const bytes = req.method === 'HEAD' ? 0 : Number(res.getHeader('content-length')) || 0;
+    usage.served(reason ? '' : entry.id, path, res.statusCode, bytes);
+  });
   next();
 }
 // The URLs a style or TileJSON gives out carry the key it was asked for with, so a map that
@@ -1236,6 +1271,34 @@ adminApp.post('/api/access/keys', accessApi(req => access.create(req.body)));
 adminApp.patch('/api/access/keys/:id', accessApi(req => access.update(req.params.id, req.body)));
 adminApp.delete('/api/access/keys/:id', accessApi(req => access.revoke(req.params.id)));
 adminApp.post('/api/access/keys/:id/restore', accessApi(req => access.restore(req.params.id)));
+
+// The sums of a range with the names of the keys, and the region each busy square lies in.
+adminApp.get('/api/usage', (req, res) => {
+  try {
+    const report = usage.report(req.query.range ?? '7d', Number(req.query.offset ?? 0));
+    if (!report) return res.status(503).json({ error: 'Usage is not recorded: usage.db cannot be written (see the log)' });
+    const known = new Map(access.list().keys.map(k => [k.id, k]));
+    for (const k of report.keys) {
+      const { name, hint, status, lastUsed, created } = known.get(k.id) || {};
+      Object.assign(k, { name, hint, status, lastUsed, created });
+    }
+    const regions = Object.entries(db.regions)
+      .map(([id, r]) => ({ name: r.name || id, bounds: dataBounds(id) })).filter(r => r.bounds)
+      .map(r => ({ ...r, size: (r.bounds[2] - r.bounds[0]) * (r.bounds[3] - r.bounds[1]) }))
+      .sort((a, b) => a.size - b.size); // the smallest that fits names it best
+    const n = 2 ** report.places.zoom;
+    for (const s of report.places.squares.slice(0, 20)) {
+      const west = (s.x / n) * 360 - 180, east = ((s.x + 1) / n) * 360 - 180;
+      const north = tileYToLat(s.y, n), south = tileYToLat(s.y + 1, n);
+      s.region = regions.find(({ bounds: [w, so, e, no] }) => w < east && e > west && so < north && no > south)?.name;
+    }
+    res.json({ ...report, mode: access.mode });
+  } catch (e) {
+    if (e instanceof RangeError) return res.status(400).json({ error: e.message });
+    console.error('[usage]', e);
+    res.status(500).json({ error: 'The usage could not be read; see the log' });
+  }
+});
 
 adminApp.get('/api/config', (req, res) => {
   res.json({ buildDisabled: BUILD_DISABLED });

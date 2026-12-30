@@ -257,6 +257,23 @@ secret. For more, put rate limits in the proxy in front (Nginx Proxy Manager, Cl
 `https://` URLs work as they are. Leave *Cache Assets* off, or it serves images without the key
 check, and give the admin host SSL, since the login cookie is sent over HTTPS only.
 
+## Usage
+
+**📊 Usage** in the dashboard shows how the public port is used, for the last 24 hours, 7 days,
+30 days or year: requests over time by key, requests, data and refusals of each key, why
+requests were refused, and a map of what was looked at.
+
+- **Only sums are kept**, never single requests: per key and hour (30 days) and per key and day
+  (a year); squares of about 30 km per day (30 days) and month (a year), at most 2,000 each. No
+  addresses and no keys are recorded; a made-up key only counts as "does not exist".
+- **Size:** `usage.db` in the data volume grows with the number of keys, not of requests, and
+  stops growing when the oldest sums are deleted: about 4 MB with 20 keys, 11 MB with 100.
+- **Before closing the map:** while it is open to everyone, requests with a good key are already
+  counted for that key. "Without a key" shows how much would stop working with *Only with a key*.
+- Browsers and apps keep tiles for a day, so the map was looked at more often than counted.
+- Sums are written once a minute and at `docker stop`; a crash loses the last minute. If the file
+  cannot be written, the map goes on working without statistics.
+
 ## Data Management
 
 ### Understanding Storage
@@ -265,7 +282,7 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 
 | Volume | Purpose | Persist? |
 |--------|---------|----------|
-| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
+| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), usage sums (`usage.db`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
 | `osm_build_temp` | Tilemaker's working files during a build (desktop mode only) | Kept, but safe to delete |
 
 **Why volumes?**
@@ -370,6 +387,7 @@ Management endpoints (not exposed to public):
 | PATCH | `/api/access/keys/{id}` | Change `name`, `enabled` or `sites` |
 | DELETE | `/api/access/keys/{id}` | Revoke a key (to the trash for 30 days) |
 | POST | `/api/access/keys/{id}/restore` | Take a key out of the trash |
+| GET | `/api/usage` | Usage sums (`?range=24h`, `7d`, `30d` or `1y`; `&offset=540`: minutes ahead of UTC, for where days begin) |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
 | GET | `/api/regions` | Regions list with status (`?source=geofabrik`, `bbbike` or `osmfr`) |
