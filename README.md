@@ -390,6 +390,24 @@ docker run --rm -v osm_persistent_data:/data \
   tar xzf /backup/vectormapforge-backup.tar.gz -C /data
 ```
 
+Stop the containers before both (`docker stop vmf-dashboard vmf-tileserver`), start the mode again
+afterwards. Add `--exclude=./pbf --exclude=./sources` after `tar czf ...gz` for a smaller file:
+these downloads are fetched again when a region is built.
+
+What to take along to another server, all of it in that volume but `.env`:
+
+| | What | If it is lost |
+|---|---|---|
+| **Keep** | Tiles you uploaded and have nowhere else (`mbtiles/`) | Gone for good |
+| **Keep** | `keys.json`, the access keys | Issue new keys and give them to every app that uses the map |
+| Better keep | `mbtiles/`, `db.json`, `tileserver/`: built maps, their list and styles | Can be built again, which takes long |
+| Better keep | `attribution.json`, `usage.db`, `.env` | Set the credits and ports again; the statistics start anew |
+| Can go | `pbf/`, `sources/`, `*-index.json`, the volume `osm_build_temp` | Downloaded or made again |
+| Can go | `admin.json` | The default login comes back; change it at once (see [Admin Login](#admin-login)) |
+
+No password or key is needed to read a backup, so no lost secret can lock you out of it. For the
+same reason keep it private.
+
 ## API Reference
 
 ### Public Endpoints (Port 8050 by default)
