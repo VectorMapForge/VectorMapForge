@@ -13,7 +13,7 @@ Tilemaker is used for generating vector tiles (MBTiles) from OpenStreetMap PBF d
 ## tileserver-rs
 
 - **Repository**: https://github.com/vinayakkulkarni/tileserver-rs
-- **Version**: 2.41.5, the upstream image copied to `ghcr.io/vectormapforge/tileserver-rs` (source mirror: https://github.com/VectorMapForge/tileserver-rs)
+- **Version**: 2.43.0, the upstream image copied to `ghcr.io/vectormapforge/tileserver-rs` (source mirror: https://github.com/VectorMapForge/tileserver-rs)
 - **License**: MIT License
 
 ```

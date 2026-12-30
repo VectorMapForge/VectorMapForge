@@ -11,8 +11,8 @@
 set -eu
 
 # Pinned sources. Keep them in step with the defaults in the compose files.
-TILESERVER_DIGEST=sha256:aa2e33530242f5a5c18b34a15dcfc9537b6330ba9ad1606f68a496203b129251
-TILESERVER_IMAGES="ghcr.io/vectormapforge/tileserver-rs:2.41.5@$TILESERVER_DIGEST ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5@$TILESERVER_DIGEST"
+TILESERVER_DIGEST=sha256:b975e7334ef427092e4aa292e74c487c56db0757a6d96cc37119f91a17dc84b4
+TILESERVER_IMAGES="ghcr.io/vectormapforge/tileserver-rs:2.43.0@$TILESERVER_DIGEST ghcr.io/vinayakkulkarni/tileserver-rs:2.43.0@$TILESERVER_DIGEST"
 TILEMAKER_DEFAULT_VERSION=v3.2.0
 TILEMAKER_DEFAULT_COMMIT=c7d1dbfaf87baa9e0bc9b2e984e0dae90dcf00c5   # what v3.2.0 points to
 TILEMAKER_REPOS="https://github.com/VectorMapForge/tilemaker.git https://github.com/systemed/tilemaker.git"

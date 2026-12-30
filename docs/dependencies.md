@@ -1,19 +1,20 @@
 # Dependencies and versions
 
 Every dependency is pinned to an exact release, so every install, on any machine, runs the same
-code. Checked against each project's latest release on 2026-12-01.
+code. Checked against each project's latest release on 2026-12-30.
 
 | Dependency | Pinned | Where | Source |
 |---|---|---|---|
-| tileserver-rs | `2.41.5` (2026-11-26) | `image:` and `TILESERVER_IMAGE` in `docker-compose.common.yml`; `scripts/resolve-sources.sh` | [releases](https://github.com/vinayakkulkarni/tileserver-rs/releases), image `ghcr.io/vinayakkulkarni/tileserver-rs` (tags have no `v`), used from the copy `ghcr.io/vectormapforge/tileserver-rs` |
-| Bun | `1.4.5` (2026-11-19), Alpine image | `image:` of `dashboard` in `docker-compose.common.yml` | [releases](https://github.com/oven-sh/bun/releases), image `oven/bun:1.4.5-alpine` |
+| tileserver-rs | `2.43.0` (2026-12-08) | `image:` and `TILESERVER_IMAGE` in `docker-compose.common.yml`; `scripts/resolve-sources.sh` | [releases](https://github.com/vinayakkulkarni/tileserver-rs/releases), image `ghcr.io/vinayakkulkarni/tileserver-rs` (tags have no `v`), used from the copy `ghcr.io/vectormapforge/tileserver-rs` |
+| Bun | `1.5.0` (2026-12-18), Alpine image | `image:` of `dashboard` in `docker-compose.common.yml` | [releases](https://github.com/oven-sh/bun/releases), image `oven/bun:1.5.0-alpine` |
 | Tilemaker | `v3.2.0` (2026-08-29) | `TILEMAKER_VERSION` default in `docker-compose.desktop.yml`; fallback in `manager/server.js` (`TILEMAKER_IMAGE`) | [systemed/tilemaker releases](https://github.com/systemed/tilemaker/releases), built from the [mirror](https://github.com/VectorMapForge/tilemaker) |
 | OSM Bright style | `v1.11` (2024-05-06) | `OSM_BRIGHT_VERSION` in `manager/server.js` | [openmaptiles/osm-bright-gl-style](https://github.com/openmaptiles/osm-bright-gl-style/releases), fetched from the [mirror](https://github.com/VectorMapForge/osm-bright-gl-style) first |
 | Noto Sans fonts | `v2.0` (2017-12-14, still the latest) | font URL in `manager/server.js` | [openmaptiles/fonts](https://github.com/openmaptiles/fonts/releases), fetched from the [mirror](https://github.com/VectorMapForge/fonts) first |
 | express | `5.3.0` | `manager/package.json`, `manager/bun.lock` | npm |
 | multer | `2.5.0` | same | npm |
 | http-proxy-middleware | `4.2.2` | same | npm |
-| adm-zip | `0.6.1` | same | npm |
+| adm-zip | `0.7.2` | same | npm |
+| MapLibre GL JS | `5.24.2` (2026-12-14) | `manager/public/viewer.html` | [releases](https://github.com/maplibre/maplibre-gl-js/releases), loaded by the browser from unpkg.com |
 | Natural Earth | `v5.1.2` (1:50m) | `NE_VERSION` in `scripts/build-basemap.py`; output kept in `manager/public/basemap/` | [nvkelso/natural-earth-vector](https://github.com/nvkelso/natural-earth-vector/releases), public domain |
 | Water polygons | latest (updated daily) | `COASTLINE_URL` in `manager/server.js` | [osmdata.openstreetmap.de](https://osmdata.openstreetmap.de/data/water-polygons.html), `water-polygons-split-4326.zip`, ODbL |
 
@@ -35,7 +36,7 @@ a moved tag, is skipped.
 | Dependency | Mirror (first) | Upstream (fallback) | Pinned to | Who picks the source |
 |---|---|---|---|---|
 | Tilemaker `v3.2.0` (desktop) | [VectorMapForge/tilemaker](https://github.com/VectorMapForge/tilemaker) | [systemed/tilemaker](https://github.com/systemed/tilemaker) | commit `c7d1dbf` | `scripts/resolve-sources.sh`, via `make` |
-| tileserver-rs `2.41.5` | `ghcr.io/vectormapforge/tileserver-rs` | `ghcr.io/vinayakkulkarni/tileserver-rs` | digest `sha256:aa2e3353…` | `scripts/resolve-sources.sh`, via `make` |
+| tileserver-rs `2.43.0` | `ghcr.io/vectormapforge/tileserver-rs` | `ghcr.io/vinayakkulkarni/tileserver-rs` | digest `sha256:b975e733…` | `scripts/resolve-sources.sh`, via `make` |
 | OSM Bright style `v1.11` | [VectorMapForge/osm-bright-gl-style](https://github.com/VectorMapForge/osm-bright-gl-style) | [openmaptiles/osm-bright-gl-style](https://github.com/openmaptiles/osm-bright-gl-style) | SHA-256 of `style.json` | `manager/server.js`, on first start |
 | Noto Sans fonts `v2.0` | [VectorMapForge/fonts](https://github.com/VectorMapForge/fonts) (release file) | [openmaptiles/fonts](https://github.com/openmaptiles/fonts) | SHA-256 of `noto-sans.zip` | `manager/server.js`, on first start |
 

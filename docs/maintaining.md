@@ -10,14 +10,21 @@ A fork copies the repository, branches and tags, but not release files, and GitH
 "Sync fork" button updates branches only. So:
 
 - `noto-sans.zip` was uploaded by hand to the `v2.0` release of `VectorMapForge/fonts`.
-- The tileserver-rs image was copied, not built, so it has the same digest as upstream
-  (amd64 and arm64):
+- The tileserver-rs image is copied, not built, so it has the same digest as upstream (amd64 and
+  arm64). The workflow `.github/workflows/mirror-tileserver.yml` does it on GitHub whenever the
+  pin in `scripts/resolve-sources.sh` changes on `develop` or `main`, with the workflow's own
+  token: no personal token is needed. Until it has run, `make` uses upstream.
+
+  One-time setup, by an owner of the organization: in the package's settings
+  (organization > Packages > `tileserver-rs` > Package settings > Manage Actions access), add the
+  repository `VectorMapForge` with the role **Write**. Without it the workflow fails with
+  `permission_denied`.
+
+  By hand, if the workflow cannot be used:
 
   ```bash
   docker login ghcr.io -u <user>    # a classic token with write:packages
-  docker buildx imagetools create \
-    --tag ghcr.io/vectormapforge/tileserver-rs:2.41.5 \
-    ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5
+  sh scripts/mirror-tileserver.sh
   ```
 
   A new package in the organization is private: make it public in its package settings (the
@@ -35,9 +42,9 @@ git fetch https://github.com/systemed/tilemaker.git 'refs/tags/v3.3.0:refs/tags/
 git push origin v3.3.0
 git rev-parse 'v3.3.0^{commit}'
 
-# tileserver-rs: copy the image as above, then use its digest in both compose defaults and in
-# TILESERVER_DIGEST in scripts/resolve-sources.sh
-docker buildx imagetools inspect ghcr.io/vectormapforge/tileserver-rs:2.42.0 | grep -m1 Digest
+# tileserver-rs: look up the digest upstream, then set version and digest in both compose
+# defaults and in scripts/resolve-sources.sh; pushing that makes the workflow copy the image
+docker buildx imagetools inspect ghcr.io/vinayakkulkarni/tileserver-rs:2.44.0 | grep -m1 Digest
 
 # Style or fonts: push the tag (and for fonts upload the release file), then add the SHA-256
 # to STYLE_JSON_SHA256 / FONTS_ZIP_SHA256 in manager/server.js
@@ -53,7 +60,7 @@ docker buildx imagetools inspect ghcr.io/vectormapforge/tileserver-rs:2.42.0 | g
 3. For npm packages, change `manager/package.json`, then refresh the lockfile with the pinned
    Bun, from the `manager` folder:
    ```bash
-   docker run --rm -v "$PWD":/app -w /app oven/bun:1.4.5-alpine bun install
+   docker run --rm -v "$PWD":/app -w /app oven/bun:1.5.0-alpine bun install
    ```
    (This also writes `node_modules`, which git ignores.)
 4. Test as in [testing.md](testing.md), without touching the real data volume.
@@ -70,6 +77,14 @@ curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # regio
 ```
 
 ## Notes from earlier updates
+
+### 2026-12-30 versions
+
+- **tileserver-rs 2.41.5 → 2.43.0, Bun 1.4.5 → 1.5.0.** No changes needed here.
+- **adm-zip 0.6 → 0.7.** Security fixes for reading damaged or hostile archives (import). No code
+  changes.
+- **MapLibre GL JS 4.7.1 → 5.24.2** (`manager/public/viewer.html`). Not 6: it is published as
+  ES modules only and no longer takes images from `styleimagemissing`, which the viewer uses.
 
 ### 2026-12 versions
 
