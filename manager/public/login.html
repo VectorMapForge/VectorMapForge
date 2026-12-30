@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <title>VectorMapForge — Log in</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; }
+        form { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.15); padding: 28px; width: 340px; display: flex; flex-direction: column; gap: 12px; }
+        h1 { margin: 0 0 6px; font-size: 20px; }
+        label { font-size: 12px; font-weight: 600; color: #555; }
+        input { width: 100%; padding: 9px 10px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; margin-top: 3px; }
+        button { padding: 10px; border: none; border-radius: 5px; background: #1a73e8; color: white; font-size: 14px; font-weight: 600; cursor: pointer; }
+        .err { color: #a12622; font-size: 13px; min-height: 18px; }
+    </style>
+</head>
+<body>
+<form id="f">
+    <h1>VectorMapForge</h1>
+    <label>Email<input type="email" id="email" autocomplete="username" required autofocus></label>
+    <label>Password<input type="password" id="password" autocomplete="current-password" required></label>
+    <div class="err" id="err"></div>
+    <button type="submit">Log in</button>
+</form>
+<script>
+    const next = new URLSearchParams(location.search).get('next');
+    const safeNext = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+    document.getElementById('f').onsubmit = async e => {
+        e.preventDefault();
+        const err = document.getElementById('err');
+        err.textContent = '';
+        try {
+            const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email: document.getElementById('email').value, password: document.getElementById('password').value }) });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) { err.textContent = data.error || 'Login failed'; return; }
+            location.replace(data.mustChange ? '/account.html' : safeNext);
+        } catch (x) { err.textContent = x.message; }
+    };
+</script>
+</body>
+</html>

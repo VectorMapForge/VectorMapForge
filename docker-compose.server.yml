@@ -16,4 +16,4 @@ services:
       # hostnames and responses must always advertise one canonical domain. No trailing slash.
       - PUBLIC_URL=${PUBLIC_URL:-}
     # curl fetches the map style and fonts on first start; the Bun image does not have it.
-    command: sh -c "apk add --no-cache curl && bun install && bun server.js"
+    command: sh -c "apk add --no-cache curl && bun install && exec bun server.js"

@@ -13,7 +13,7 @@ Tilemaker is used for generating vector tiles (MBTiles) from OpenStreetMap PBF d
 ## tileserver-rs
 
 - **Repository**: https://github.com/vinayakkulkarni/tileserver-rs
-- **Version**: 2.41.5, the upstream image copied to `ghcr.io/vectormapforge/tileserver-rs` (source mirror: https://github.com/VectorMapForge/tileserver-rs)
+- **Version**: 2.43.0, the upstream image copied to `ghcr.io/vectormapforge/tileserver-rs` (source mirror: https://github.com/VectorMapForge/tileserver-rs)
 - **License**: MIT License
 
 ```
@@ -47,9 +47,33 @@ tileserver-rs is used for serving vector tiles (MBTiles) over HTTP.
 ### OpenMapTiles Schema
 
 - **Repository**: https://github.com/openmaptiles/openmaptiles
-- **License**: BSD-3-Clause
+- **License**: BSD-3-Clause (code), CC-BY 4.0 (design); maps made with it credit
+  "[© OpenMapTiles](https://openmaptiles.org/)"
 
 Tilemaker uses the OpenMapTiles schema configuration and Lua processing scripts.
+
+### OSM Bright style
+
+- **Repository**: https://github.com/openmaptiles/osm-bright-gl-style (`v1.11`, mirror: https://github.com/VectorMapForge/osm-bright-gl-style)
+- **License**: BSD-3-Clause (code), CC-BY 4.0 (design). Copyright (c) 2024 MapTiler.com & OpenMapTiles
+  contributors, (c) 2014 Mapbox; derived from Mapbox Open Styles
+
+The map style, downloaded on the first start and changed there to use this server's addresses.
+
+### Noto Sans fonts
+
+- **Repository**: https://github.com/openmaptiles/fonts (`v2.0`, mirror: https://github.com/VectorMapForge/fonts)
+- **License**: SIL Open Font License 1.1
+
+The letters on the map, downloaded on the first start.
+
+### MapLibre GL JS
+
+- **Repository**: https://github.com/maplibre/maplibre-gl-js (`v5.24.2`)
+- **License**: BSD-3-Clause. Copyright (c) 2023 MapLibre contributors
+
+Draws the maps of the viewer and the Usage page. Loaded by the browser from unpkg.com, not part
+of this repository.
 
 ### Natural Earth
 

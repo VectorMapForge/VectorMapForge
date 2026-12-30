@@ -5,14 +5,12 @@
     <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
-    <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+    <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+    <script src="/attribution.js"></script>
+    <link href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" rel="stylesheet" />
     <style>
         body { margin: 0; padding: 0; overflow: hidden; }
         #map { position: absolute; top: 0; bottom: 0; width: 100%; }
-        /* Hide all MapLibre default UI */
-        .maplibregl-ctrl-top-right, .maplibregl-ctrl-bottom-right, 
-        .maplibregl-ctrl-top-left, .maplibregl-ctrl-bottom-left { display: none !important; }
     </style>
 </head>
 <body>
@@ -22,11 +20,18 @@
         // region is optional — defaults to 'global' (merged multi-region style)
         const region = p.get('region') || 'global';
 
-        const styleUrl = `${window.location.origin}/styles/${region}/style.json`;
+        // ?key= is passed on: the style then gives every URL with it (see README "Access Keys").
+        const key = p.get('key');
+        const styleUrl = `${window.location.origin}/styles/${region}/style.json${key ? `?key=${encodeURIComponent(key)}` : ''}`;
 
         // Style endpoint rewrites all URLs (mbtiles://, sprite, glyphs) server-side
         const styleRes = await fetch(styleUrl);
-        const style = await styleRes.json();
+        const style = await styleRes.json().catch(() => ({}));
+        if (!styleRes.ok) {
+            // Mostly a missing or refused key: say so instead of showing an empty map.
+            document.getElementById('map').textContent = style.error || `The map could not be loaded (HTTP ${styleRes.status})`;
+            throw new Error(`style: HTTP ${styleRes.status}`);
+        }
 
         // Without a position in the URL, the view fits the data's extent from TileJSON (the
         // server gives where tiles exist, not the region's boundary with its sea).
@@ -68,8 +73,9 @@
             zoom: zoom,
             // bounds, when set, replaces center and zoom: the whole region on screen.
             ...(!hasPosition && dataBounds ? { bounds: dataBounds, fitBoundsOptions: { padding: 40, maxZoom: 16 } } : {}),
-            attributionControl: { compact: true, customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors' }
+            attributionControl: false, // shown by vmfAttribution, where the dashboard says
         });
+        vmfAttribution(window._map);
 
         // Add a transparent placeholder for any missing sprite icons
         window._map.on('styleimagemissing', (e) => {

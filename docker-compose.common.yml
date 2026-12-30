@@ -6,10 +6,10 @@
 # Versions are pinned to releases; see docs/dependencies.md.
 services:
   tileserver:
-    # The organization's copy of ghcr.io/vinayakkulkarni/tileserver-rs:2.41.5, pinned by digest
+    # The organization's copy of ghcr.io/vinayakkulkarni/tileserver-rs:2.43.0, pinned by digest
     # so only that image runs. `make` falls back to upstream (same digest) if the copy is gone:
     # scripts/resolve-sources.sh, docs/dependencies.md. The same default is in dashboard below.
-    image: ${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.41.5@sha256:aa2e33530242f5a5c18b34a15dcfc9537b6330ba9ad1606f68a496203b129251}
+    image: ${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.43.0@sha256:b975e7334ef427092e4aa292e74c487c56db0757a6d96cc37119f91a17dc84b4}
     container_name: vmf-tileserver
     profiles: ["use-a-mode-file"]
     expose:
@@ -22,7 +22,7 @@ services:
     restart: unless-stopped
 
   dashboard:
-    image: oven/bun:1.4.5-alpine
+    image: oven/bun:1.5.0-alpine
     container_name: vmf-dashboard
     profiles: ["use-a-mode-file"]
     working_dir: /app
@@ -30,7 +30,7 @@ services:
     # them again.
     ports:
       - "${PUBLIC_PORT:-8050}:3000"
-      - "127.0.0.1:${ADMIN_PORT:-8051}:3001"
+      - "${ADMIN_BIND:-127.0.0.1}:${ADMIN_PORT:-8051}:3001"
     volumes:
       - ./manager:/app
       - osm_persistent_data:/data
@@ -41,7 +41,7 @@ services:
       - ADMIN_PORT=3001
       - TILESERVER_URL=http://tileserver:8080
       # Only logged at start, to show which image tileserver runs.
-      - TILESERVER_IMAGE=${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.41.5@sha256:aa2e33530242f5a5c18b34a15dcfc9537b6330ba9ad1606f68a496203b129251}
+      - TILESERVER_IMAGE=${TILESERVER_IMAGE:-ghcr.io/vectormapforge/tileserver-rs:2.43.0@sha256:b975e7334ef427092e4aa292e74c487c56db0757a6d96cc37119f91a17dc84b4}
     restart: unless-stopped
 
 volumes:

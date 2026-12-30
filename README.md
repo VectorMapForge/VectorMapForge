@@ -8,6 +8,22 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 |:---:|:---:|:---:|
 | ![Server](images/screenshot_010.png) | ![Forge](images/screenshot_020.png) | ![Map](images/screenshot_030.png) |
 
+| Access Keys | Usage (example data) | Attribution |
+|:---:|:---:|:---:|
+| ![Access keys](images/screenshot_040.png) | ![Usage](images/screenshot_050.png) | ![Attribution](images/screenshot_060.png) |
+
+## Features
+
+- **Build and serve:** search three free sources of OpenStreetMap extracts, build a region on a
+  desktop, export it to a small server ([Quick Start](#quick-start)).
+- **Ready to use:** tiles, styles, fonts, icons and a viewer from one port, over a world basemap
+  ([World Basemap and Sea](#world-basemap-and-sea)).
+- **Login** for the dashboard ([Admin Login](#admin-login)).
+- **Access keys** with an end and allowed sites, for a map that is not open to everyone
+  ([Access Keys](#access-keys)).
+- **Usage:** who uses the map, how much and where, without recording people ([Usage](#usage)).
+- **Attribution:** where each map shows its credits, by named presets ([Attribution](#attribution)).
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │  Desktop Mode (Build + Serve)                                    │
@@ -45,8 +61,8 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 **Components:**
 | Service | Technology | Memory | Purpose |
 |---------|-----------|--------|---------|
-| Express | Bun + Express | ~25MB | Unified gateway: TileJSON and vector tiles straight from MBTiles, styles, fonts, API |
-| tileserver-rs | Rust | ~25MB | Answers the `/data/*` requests Express does not serve itself (internal) |
+| Express | Bun + Express | ~20MB idle, ~45MB busy | Unified gateway: TileJSON and vector tiles straight from MBTiles, styles, fonts, API |
+| tileserver-rs | Rust | ~15MB | Answers the `/data/*` requests Express does not serve itself (internal) |
 | Tilemaker | C++ | 2-4GB (build only) | Vector tile generation (desktop only) |
 
 **Commands:**
@@ -67,7 +83,7 @@ anything on purpose. See [Docker Compose Files](#docker-compose-files).
 
 | Feature | VectorMapForge | Traditional Stack |
 |---------|---------------|-------------------|
-| **Memory (Serve)** | ~55MB (Bun + Rust) | 400MB+ (Node.js + JVM always running) |
+| **Memory (Serve)** | ~35MB idle, ~60MB busy (Bun + Rust) | 400MB+ (Node.js + JVM always running) |
 | **Memory (Build)** | 2-4GB temporary (C++, no JVM overhead) | 400MB+ constant |
 | **Server CPU** | Low (Rust tileserver, no JVM overhead) | High (JVM constantly running) |
 | **Build** | Desktop only¹ | Anywhere |
@@ -91,7 +107,8 @@ open http://localhost:8051  # macOS
 # xdg-open http://localhost:8051  # Linux
 # start http://localhost:8051  # Windows
 
-# 3. Build tiles (Search "monaco" → Download/Build)
+# 3. Log in with admin@example.com / changeme, then set your own email and password
+# 4. Build tiles (Search "monaco" → Download/Build)
 ```
 
 **Requirements:** Docker Desktop (Docker Compose 2.24 or later), 4GB RAM, 10GB disk (the first
@@ -121,14 +138,18 @@ make server              # macOS/Linux
 
 **Command line (without dashboard):**
 ```bash
+# Log in (each machine has its own login; see Admin Login)
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+
 # Export from desktop
-curl -X POST http://localhost:8051/api/export \
+curl -b cookie.txt -X POST http://localhost:8051/api/export \
   -H 'Content-Type: application/json' \
   -d '{"regionIds":["monaco"]}' --output export.zip
 
-# Import to server (via SSH tunnel)
+# Import to server (via SSH tunnel; log in there the same way first)
 ssh -L 8051:localhost:8051 user@your-server
-curl -X POST http://localhost:8051/api/import -F "file=@export.zip"
+curl -b cookie.txt -X POST http://localhost:8051/api/import -F "file=@export.zip"
 ```
 
 </details>
@@ -178,6 +199,143 @@ there are two of them.
   - A region built before this has no sea of its own and still shows the coarse one: build
     it again.
 
+## Admin Login
+
+The dashboard (admin port) asks for a login, so it stays safe if the port is ever opened
+beyond this computer. The first start creates **admin@example.com / changeme**; the first
+login must set another email and a password of at least 8 characters before anything else
+works.
+
+- **Change later:** 👤 *Account* at the bottom right of the dashboard (needs the current
+  password; logs out every other session).
+- **Forgotten password:** delete the account file and restart; the default login comes back:
+  ```bash
+  docker exec vmf-dashboard rm /data/admin.json && docker restart vmf-dashboard
+  ```
+- Kept in `admin.json` in the data volume (scrypt hash, not the password). Sessions last 7 days
+  and live in memory, so a restart logs everyone out. 10 failed logins from one address block
+  it for 15 minutes.
+- Over the network, use HTTPS (a TLS proxy in front): over plain HTTP the password crosses the
+  network as it is. See [Ports](#ports) for opening the admin port.
+
+## Access Keys
+
+By default anyone who can reach the public port can use the map. **🔑 Access** in the
+dashboard switches it to **only with a key** and manages the keys.
+
+- **New key:** give it a name (unique, at most 100 characters) and how long it works: 1 day,
+  1 week, 1 month, 1 year or no end. The key, a random UUID (v4), is shown **once**, to copy;
+  the server keeps only its hash, so a lost key is replaced by a new one, not looked up.
+- **List:** name, last 4 characters, when it was issued, when it expires, when it was last used.
+  The name, the allowed sites and the [attribution preset](#attribution) can be changed, the end cannot.
+- **Disable / Enable:** switches a key off for a while; it stays in the list.
+- **Revoke:** stops a key at once and puts it in the trash. It can be restored from there for
+  30 days, then it is deleted for good.
+- **Kept** in `keys.json` in the data volume, apart from the tiles: not in exports, so a desktop's
+  keys never reach a server. Lost with the volume (`make clean`); in the volume backup.
+- **Checked** on the public port for `/data`, `/styles`, `/fonts`, `/sprites` and `/basemap`.
+  `/health`, `/viewer.html` and `/attribution.js` stay open (they have no map data). The admin port
+  needs a login instead of a key.
+- **Behind keys**, responses are marked `private` so a CDN does not keep serving a revoked key.
+
+### Sending the key
+
+| Client | How |
+|--------|-----|
+| Web page (MapLibre GL JS) | on the style URL: `style: 'https://tiles.example.com/styles/global/style.json?key=KEY'`. The style then gives every URL in it (TileJSON, tiles, fonts, sprites, basemap) with the key, so nothing else is needed. |
+| Built-in viewer | `/viewer.html?region=global&key=KEY` |
+| App or server | a header: `Authorization: Bearer KEY` or `X-API-Key: KEY` (or `?key=` on the style URL, as above) |
+
+An unknown, disabled, expired or revoked key gets `401`; a key used where it is not allowed gets `403`.
+
+### Limiting a key to sites
+
+Each key can list **allowed sites**; with none it works anywhere. With sites, a request must
+come from one of them, as the browser names it in `Origin` (or `Referer` when there is none):
+
+- `https://maps.example.com`: exactly this origin (scheme, host and port).
+- `example.com`: this host with any scheme and port.
+- `*.example.com`: any subdomain of it (add `example.com` too for the domain itself).
+- Web-view apps (Tauri, Capacitor, Electron) have an origin of their own and can be listed the
+  same way: `tauri://localhost`, `http://tauri.localhost`, `capacitor://localhost`.
+- The server's own address is always allowed, so its viewer works with any key.
+
+Native apps (MapLibre Native on Android and iOS) and servers name no site, so they need a key
+without sites.
+
+**What this protects:** a browser cannot lie about its `Origin`, so a key copied from your web
+page does not work on another site. A program outside a browser can send any `Origin` or
+`Referer`, and a key in a web page or an app can be read by its users. Treat these keys as a way
+to know who uses the map and to cut one user off (disable the key, make a new one), not as a
+secret. For more, put rate limits in the proxy in front (Nginx Proxy Manager, Cloudflare).
+
+**Behind Nginx Proxy Manager** (tested with its headers): keys, sites and the generated
+`https://` URLs work as they are. Leave *Cache Assets* off, or it serves images without the key
+check, and give the admin host SSL, since the login cookie is sent over HTTPS only.
+
+## Usage
+
+**📊 Usage** in the dashboard shows how the public port is used, for the last 24 hours, 7 days,
+30 days or year: requests over time by key, requests, data and refusals of each key, why
+requests were refused, and a map of what was looked at.
+
+- **Only sums are kept**, never single requests: per key and hour (30 days) and per key and day
+  (a year); squares of about 30 km per day (30 days) and month (a year), at most 2,000 each. No
+  addresses and no keys are recorded; a made-up key only counts as "does not exist".
+- **Size:** `usage.db` in the data volume grows with the number of keys, not of requests, and
+  stops growing when the oldest sums are deleted: about 4 MB with 20 keys, 11 MB with 100.
+- **Before closing the map:** while it is open to everyone, requests with a good key are already
+  counted for that key. "Without a key" shows how much would stop working with *Only with a key*.
+- **Client cache hits are not counted:** browsers and apps keep tiles for a day and do not ask
+  for them again, so the map was looked at more often than the numbers say. The dashboard's own
+  maps (admin port) are not counted either.
+- Sums are written once a minute and at `docker stop`; a crash loses the last minute. If the file
+  cannot be written, the map goes on working without statistics.
+
+## Attribution
+
+The licences of the map ask for its credits, *© OpenMapTiles © OpenStreetMap contributors*, on
+every map that is shown. **📍 Attribution** in the dashboard says where:
+
+- **Preset:** a name, one of six positions (top or bottom; left, center or right) and margins of
+  0 to 200 pixels. *Default* (bottom right, no margins) is always there; add up to 50 of your own.
+  A preset in use cannot be deleted.
+- **For everyone:** the preset of requests without a key and of keys without one of their own.
+- **For a key:** chosen on the 🔑 Access page, for example to keep clear of an app's buttons.
+- **No preset hides the credits.** Kept in `attribution.json` in the data volume, not in exports.
+
+The server only tells where; the page or app that draws the map has to follow. The built-in viewer
+does. A change shows when a map is loaded the next time.
+
+**Web page (MapLibre GL JS):**
+```html
+<script src="https://tiles.example.com/attribution.js"></script>
+<script>
+  const map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.example.com/styles/global/style.json?key=KEY',
+    attributionControl: false,
+  });
+  vmfAttribution(map);
+</script>
+```
+A page that leaves MapLibre's own control on shows the same credits (from the TileJSON) at the
+bottom right, without a preset.
+
+**App that draws the credits itself:** read them from `style.json`, and show them as text with their
+links:
+```json
+"metadata": {
+  "vectormapforge:attribution": {
+    "position": "bottom-right", "marginX": 0, "marginY": 0,
+    "credits": [
+      { "text": "© OpenMapTiles", "url": "https://openmaptiles.org/" },
+      { "text": "© OpenStreetMap contributors", "url": "https://www.openstreetmap.org/copyright" }
+    ]
+  }
+}
+```
+
 ## Data Management
 
 ### Understanding Storage
@@ -186,7 +344,7 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 
 | Volume | Purpose | Persist? |
 |--------|---------|----------|
-| `osm_persistent_data` | MBTiles, `db.json`, source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
+| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), usage sums (`usage.db`), attribution presets (`attribution.json`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
 | `osm_build_temp` | Tilemaker's working files during a build (desktop mode only) | Kept, but safe to delete |
 
 **Why volumes?**
@@ -199,14 +357,18 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 Use the dashboard UI or automate with API:
 
 ```bash
+# Log in first (see Admin Login), keeping the session cookie
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+
 # Export from desktop
-curl -X POST http://localhost:8051/api/export \
+curl -b cookie.txt -X POST http://localhost:8051/api/export \
   -H 'Content-Type: application/json' \
   -d '{"regionIds":["monaco","liechtenstein"]}' \
   --output my-tiles.zip
 
-# Import on server (via SSH tunnel)
-curl -X POST http://localhost:8051/api/import \
+# Import on server (via SSH tunnel, after logging in there)
+curl -b cookie.txt -X POST http://localhost:8051/api/import \
   -F "file=@my-tiles.zip"
 ```
 
@@ -232,7 +394,8 @@ docker run --rm -v osm_persistent_data:/data \
 
 ### Public Endpoints (Port 8050 by default)
 
-All endpoints accessible publicly (or from Tauri app, browser, etc.):
+All endpoints accessible publicly (or from Tauri app, browser, etc.). With access keys on,
+every endpoint but `/health`, `/viewer.html` and `/attribution.js` needs a key (see [Access Keys](#access-keys)):
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -246,6 +409,7 @@ All endpoints accessible publicly (or from Tauri app, browser, etc.):
 | GET | `/fonts/{fontstack}/{range}.pbf` | Font glyphs |
 | GET | `/sprites/*` | Style sprites |
 | GET | `/basemap/*.geojson` | World basemap (oceans, borders, country names; `coverage.geojson`: where regions carry their own sea) |
+| GET | `/attribution.js` | Shows the credits on a MapLibre map (see [Attribution](#attribution)) |
 | GET | `/viewer.html` | Web map viewer (`/` itself is not served); fits the region's data unless the URL gives a position |
 
 Other `/data/*` requests are passed to tileserver-rs.
@@ -267,13 +431,31 @@ xdg-open "http://localhost:8050/viewer.html?region=monaco&lat=43.7349&lng=7.4208
 
 ### Admin API (Port 8051 by default, localhost only)
 
-The admin port serves the dashboard at `/` and also answers every public endpoint.
+The admin port serves the dashboard at `/` and also answers every public endpoint, without
+a key. Every request needs a login session (see [Admin Login](#admin-login)), except
+`/login.html`, `/api/health`, `/api/auth/login` and `/api/auth/me`.
 
 Management endpoints (not exposed to public):
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/api/health` | Dashboard health |
+| POST | `/api/auth/login` | Log in (`{"email":"...","password":"..."}`); sets the session cookie |
+| POST | `/api/auth/logout` | Log out |
+| GET | `/api/auth/me` | Who is logged in (`401` if no one) |
+| PUT | `/api/auth/account` | Change email and/or password (`{"currentPassword","email","newPassword"}`) |
+| GET | `/api/access` | Access mode (`open` or `keys`) and the keys |
+| PUT | `/api/access` | Set the mode (`{"mode":"keys"}`) |
+| POST | `/api/access/keys` | New key (`{"name","lifetime":"day\|week\|month\|year\|unlimited","sites":[...],"attribution":"preset id"}`); the answer has the `key`, this once |
+| PATCH | `/api/access/keys/{id}` | Change `name`, `enabled`, `sites` or `attribution` (a preset's id, or `null` for everyone's) |
+| DELETE | `/api/access/keys/{id}` | Revoke a key (to the trash for 30 days) |
+| POST | `/api/access/keys/{id}/restore` | Take a key out of the trash |
+| GET | `/api/attribution` | Attribution presets, and which one is for everyone |
+| PUT | `/api/attribution` | Set the preset for everyone (`{"everyone":"preset id"}`) |
+| POST | `/api/attribution/presets` | New preset (`{"name","position":"top-left","marginX":0,"marginY":0}`) |
+| PATCH | `/api/attribution/presets/{id}` | Change a preset |
+| DELETE | `/api/attribution/presets/{id}` | Delete a preset that nothing uses |
+| GET | `/api/usage` | Usage sums (`?range=24h`, `7d`, `30d` or `1y`; `&offset=540`: minutes ahead of UTC, for where days begin) |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
 | GET | `/api/regions` | Regions list with status (`?source=geofabrik`, `bbbike` or `osmfr`) |
@@ -292,7 +474,14 @@ Management endpoints (not exposed to public):
 | GET | `/api/build-cache` | Size of the coastline data kept for builds (`coastlineBytes`) |
 | DELETE | `/api/build-cache` | Delete the coastline data (downloaded again on the next build) |
 
-JSON bodies need `Content-Type: application/json`.
+JSON bodies need `Content-Type: application/json`. From the command line, log in first and
+keep the cookie:
+
+```bash
+curl -c cookie.txt -H 'Content-Type: application/json' \
+  -d '{"email":"you@example.com","password":"..."}' http://localhost:8051/api/auth/login
+curl -b cookie.txt http://localhost:8051/api/tiles
+```
 
 **Auto Features:**
 - `global.mbtiles` is automatically rebuilt after build/import completes
@@ -308,7 +497,8 @@ settings are fixed in the compose files.
 ```bash
 # Ports (see Ports below)
 PUBLIC_PORT=8050        # Public endpoint (tiles + styles + fonts); may be 127.0.0.1:8050
-ADMIN_PORT=8051         # Admin endpoint (always bound to 127.0.0.1)
+ADMIN_PORT=8051         # Admin endpoint (dashboard, login required)
+ADMIN_BIND=127.0.0.1    # Address the admin port is bound to; 0.0.0.0 opens it to the network
 
 # Run one mode with plain `docker compose` on this machine (see Docker Compose Files)
 COMPOSE_FILE=docker-compose.common.yml:docker-compose.desktop.yml
@@ -321,6 +511,9 @@ PUBLIC_URL=https://tiles.example.com
 TILEMAKER_VERSION=v3.2.0                                # release tag
 TILEMAKER_REPO=https://github.com/VectorMapForge/tilemaker.git # or another fork
 TILEMAKER_CONTEXT=./tilemaker                           # or a local checkout instead
+
+# Both modes: another tileserver-rs image. Leave unset normally: the tested one is pinned.
+TILESERVER_IMAGE=ghcr.io/vinayakkulkarni/tileserver-rs:2.43.0
 ```
 
 ### Ports
@@ -328,7 +521,7 @@ TILEMAKER_CONTEXT=./tilemaker                           # or a local checkout in
 | Port | Default | Bound to | What |
 |------|---------|----------|------|
 | Public | `8050` | every interface | tiles, styles, fonts, viewer |
-| Admin | `8051` | `127.0.0.1` only | dashboard and `/api/*`, no login |
+| Admin | `8051` | `127.0.0.1` (`ADMIN_BIND`) | dashboard and `/api/*`, login required |
 
 Both are set in `.env`, then the mode is started again (its containers are recreated with the
 new ports; data stays):
@@ -344,9 +537,12 @@ open http://localhost:8053   # the dashboard on its new port
 
 - **Public port on this machine only** (behind a reverse proxy on the same host): give the address
   too, `PUBLIC_PORT=127.0.0.1:8050`.
-- **Admin from another computer:** do not open the admin port to the network (it has no login);
-  forward it over SSH instead: `ssh -L 8051:localhost:8051 user@your-server` (use the server's
-  `ADMIN_PORT` on the right), then open `http://localhost:8051`.
+- **Admin from another computer:** the simplest is to forward it over SSH:
+  `ssh -L 8051:localhost:8051 user@your-server` (use the server's `ADMIN_PORT` on the right),
+  then open `http://localhost:8051`. To open it instead, set `ADMIN_BIND=0.0.0.0` (or the
+  proxy's address) and put it behind HTTPS (a TLS proxy such as Nginx Proxy Manager): it asks
+  for a login (see [Admin Login](#admin-login)), but over plain HTTP the password would cross
+  the network as it is.
 - **Behind a TLS proxy** (Cloudflare Tunnel, Nginx Proxy Manager): point it at the public port;
   set `PUBLIC_URL` only when generated URLs come out as `http://` (see `docker-compose.server.yml`).
 - **Inside the containers** the dashboard always listens on 3000 (public) and 3001 (admin); only
@@ -396,7 +592,7 @@ echo "TILEMAKER_CONTEXT=./tilemaker" >> .env
 make build-tilemaker
 ```
 
-All pinned versions, where they are set, and how to update them: [docs/dependencies.md](docs/dependencies.md).
+All pinned versions and where they are set: [docs/dependencies.md](docs/dependencies.md).
 
 ### Docker Compose Files
 
@@ -412,6 +608,10 @@ What both modes share is written once, in a common file; each mode adds its own 
 |------|---------|-------|---------------|
 | Desktop | `make desktop` = `docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml up -d` | ✅ Yes | ✅ Yes |
 | Server | `make server` = `docker compose -f docker-compose.common.yml -f docker-compose.server.yml up -d` | ❌ No | ✅ Yes |
+
+`make` also looks where Tilemaker and tileserver-rs can be had, and uses upstream when the
+mirror lacks them; the plain commands use the mirror only
+([docs/dependencies.md](docs/dependencies.md#what-happens-when-a-source-is-gone)).
 
 **Always give both files**, to every compose command (`up`, `down`, `logs`, `ps`, ...); the
 `make` targets do. A mode can only start that way, so a server never comes up in desktop mode
@@ -498,7 +698,9 @@ attribution wherever the map is shown.
 World basemap: [Natural Earth](https://www.naturalearthdata.com/) (public domain, no attribution
 required)
 
-Tile schema based on [OpenMapTiles](https://openmaptiles.org/)
+Tile schema and map design: [© OpenMapTiles](https://openmaptiles.org/) (CC-BY 4.0). Its licence
+asks for this credit, with the link, on the map beside OpenStreetMap's: see
+[Attribution](#attribution).
 
 ## Third Party Licenses
 
@@ -506,7 +708,9 @@ This project uses open source components:
 
 - **Tilemaker** (built in desktop mode): WTFPL
 - **tileserver-rs**: MIT License
-- **OpenMapTiles schema**: BSD-3-Clause
+- **OpenMapTiles schema** and **OSM Bright style**: BSD-3-Clause (code), CC-BY 4.0 (design)
+- **Noto Sans fonts**: SIL Open Font License 1.1
+- **MapLibre GL JS** (viewer and Usage page, loaded from unpkg.com): BSD-3-Clause
 - **Natural Earth** (world basemap): public domain
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.
