@@ -8,6 +8,21 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 |:---:|:---:|:---:|
 | ![Server](images/screenshot_010.png) | ![Forge](images/screenshot_020.png) | ![Map](images/screenshot_030.png) |
 
+| Access Keys | Usage (example data) |
+|:---:|:---:|
+| ![Access keys](images/screenshot_040.png) | ![Usage](images/screenshot_050.png) |
+
+## Features
+
+- **Build and serve:** search three free sources of OpenStreetMap extracts, build a region on a
+  desktop, export it to a small server ([Quick Start](#quick-start)).
+- **Ready to use:** tiles, styles, fonts, icons and a viewer from one port, over a world basemap
+  ([World Basemap and Sea](#world-basemap-and-sea)).
+- **Login** for the dashboard ([Admin Login](#admin-login)).
+- **Access keys** with an end and allowed sites, for a map that is not open to everyone
+  ([Access Keys](#access-keys)).
+- **Usage:** who uses the map, how much and where, without recording people ([Usage](#usage)).
+
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │  Desktop Mode (Build + Serve)                                    │
@@ -45,8 +60,8 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 **Components:**
 | Service | Technology | Memory | Purpose |
 |---------|-----------|--------|---------|
-| Express | Bun + Express | ~25MB | Unified gateway: TileJSON and vector tiles straight from MBTiles, styles, fonts, API |
-| tileserver-rs | Rust | ~25MB | Answers the `/data/*` requests Express does not serve itself (internal) |
+| Express | Bun + Express | ~20MB idle, ~45MB busy | Unified gateway: TileJSON and vector tiles straight from MBTiles, styles, fonts, API |
+| tileserver-rs | Rust | ~15MB | Answers the `/data/*` requests Express does not serve itself (internal) |
 | Tilemaker | C++ | 2-4GB (build only) | Vector tile generation (desktop only) |
 
 **Commands:**
@@ -67,7 +82,7 @@ anything on purpose. See [Docker Compose Files](#docker-compose-files).
 
 | Feature | VectorMapForge | Traditional Stack |
 |---------|---------------|-------------------|
-| **Memory (Serve)** | ~55MB (Bun + Rust) | 400MB+ (Node.js + JVM always running) |
+| **Memory (Serve)** | ~35MB idle, ~60MB busy (Bun + Rust) | 400MB+ (Node.js + JVM always running) |
 | **Memory (Build)** | 2-4GB temporary (C++, no JVM overhead) | 400MB+ constant |
 | **Server CPU** | Low (Rust tileserver, no JVM overhead) | High (JVM constantly running) |
 | **Build** | Desktop only¹ | Anywhere |
@@ -270,7 +285,9 @@ requests were refused, and a map of what was looked at.
   stops growing when the oldest sums are deleted: about 4 MB with 20 keys, 11 MB with 100.
 - **Before closing the map:** while it is open to everyone, requests with a good key are already
   counted for that key. "Without a key" shows how much would stop working with *Only with a key*.
-- Browsers and apps keep tiles for a day, so the map was looked at more often than counted.
+- **Client cache hits are not counted:** browsers and apps keep tiles for a day and do not ask
+  for them again, so the map was looked at more often than the numbers say. The dashboard's own
+  maps (admin port) are not counted either.
 - Sums are written once a minute and at `docker stop`; a crash loses the last minute. If the file
   cannot be written, the map goes on working without statistics.
 
@@ -443,6 +460,9 @@ PUBLIC_URL=https://tiles.example.com
 TILEMAKER_VERSION=v3.2.0                                # release tag
 TILEMAKER_REPO=https://github.com/VectorMapForge/tilemaker.git # or another fork
 TILEMAKER_CONTEXT=./tilemaker                           # or a local checkout instead
+
+# Both modes: another tileserver-rs image. Leave unset normally: the tested one is pinned.
+TILESERVER_IMAGE=ghcr.io/vinayakkulkarni/tileserver-rs:2.43.0
 ```
 
 ### Ports
@@ -538,6 +558,10 @@ What both modes share is written once, in a common file; each mode adds its own 
 | Desktop | `make desktop` = `docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml up -d` | ✅ Yes | ✅ Yes |
 | Server | `make server` = `docker compose -f docker-compose.common.yml -f docker-compose.server.yml up -d` | ❌ No | ✅ Yes |
 
+`make` also looks where Tilemaker and tileserver-rs can be had, and uses upstream when the
+mirror lacks them; the plain commands use the mirror only
+([docs/dependencies.md](docs/dependencies.md#what-happens-when-a-source-is-gone)).
+
 **Always give both files**, to every compose command (`up`, `down`, `logs`, `ps`, ...); the
 `make` targets do. A mode can only start that way, so a server never comes up in desktop mode
 or half configured:
@@ -623,7 +647,8 @@ attribution wherever the map is shown.
 World basemap: [Natural Earth](https://www.naturalearthdata.com/) (public domain, no attribution
 required)
 
-Tile schema based on [OpenMapTiles](https://openmaptiles.org/)
+Tile schema and map design: [© OpenMapTiles](https://openmaptiles.org/) (CC-BY 4.0). Its licence
+asks for this credit, with the link, in the corner of the map beside OpenStreetMap's.
 
 ## Third Party Licenses
 
@@ -631,7 +656,9 @@ This project uses open source components:
 
 - **Tilemaker** (built in desktop mode): WTFPL
 - **tileserver-rs**: MIT License
-- **OpenMapTiles schema**: BSD-3-Clause
+- **OpenMapTiles schema** and **OSM Bright style**: BSD-3-Clause (code), CC-BY 4.0 (design)
+- **Noto Sans fonts**: SIL Open Font License 1.1
+- **MapLibre GL JS** (viewer and Usage page, loaded from unpkg.com): BSD-3-Clause
 - **Natural Earth** (world basemap): public domain
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for full details.

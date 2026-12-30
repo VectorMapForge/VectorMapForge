@@ -42,7 +42,7 @@ volumes:
 (For server mode, leave out `tilemaker` and `osm_build_temp`.)
 
 ```bash
-docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml -f check.override.yml up -d --build
+sh scripts/resolve-sources.sh desktop docker compose -f docker-compose.common.yml -f docker-compose.desktop.yml -f check.override.yml up -d --build
 ```
 
 Build in the test dashboard is safe: the dashboard gives Tilemaker the volumes mounted in its
@@ -93,6 +93,9 @@ curl -s -b $C -X PUT -H 'Content-Type: application/json' -d '{"mode":"keys"}' $A
 curl -s -o /dev/null -w '%{http_code}\n' $P/data/monaco.json                      # 401
 curl -s -o /dev/null -w '%{http_code}\n' "$P/data/monaco.json?key=$K"             # 403: no allowed origin
 curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://maps.example.com' "$P/data/monaco.json?key=$K"   # 200
+
+# Usage: what was just asked for, by key, and the refusals above
+curl -s -b $C "$A/api/usage?range=24h"                                     # "refused":{"missing":1,"site":1}
 
 # /data requests Express does not serve reach tileserver-rs with their full path
 curl -s -o /dev/null $P/data/no-such-source/style

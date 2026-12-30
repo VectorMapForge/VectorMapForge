@@ -64,7 +64,8 @@ docker buildx imagetools inspect ghcr.io/vinayakkulkarni/tileserver-rs:2.44.0 | 
    ```
    (This also writes `node_modules`, which git ignores.)
 4. Test as in [testing.md](testing.md), without touching the real data volume.
-5. Update [dependencies.md](dependencies.md) (the table) and this file.
+5. Update [dependencies.md](dependencies.md) (the table), `THIRD_PARTY_NOTICES.md` and this file.
+   When the dashboard looks different, make the pictures in `images/` again.
 
 The style and fonts are fetched only when they are not in the data volume yet, so a new
 `OSM_BRIGHT_VERSION` reaches an existing install only after its style is removed, the mode
@@ -83,12 +84,16 @@ curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # regio
 - **tileserver-rs 2.41.5 → 2.43.0, Bun 1.4.5 → 1.5.0.** No changes needed here.
 - **adm-zip 0.6 → 0.7.** Security fixes for reading damaged or hostile archives (import). No code
   changes.
-- **MapLibre GL JS 4.7.1 → 5.24.2** (`manager/public/viewer.html`). Not 6: it is published as
+- **MapLibre GL JS 4.7.1 → 5.24.2** (`manager/public/viewer.html`; `usage.html` names it too). Not 6: it is published as
   ES modules only and no longer takes images from `styleimagemissing`, which the viewer uses.
 - **Access keys** are kept as hashes and have an end, a unique name and a trash. An older
   `keys.json` is changed over at the first start: its keys go on working, without an end, and
   repeated names get a number. There is no way back: an older version does not know the hashes,
   so after a rollback the keys have to be made again.
+- **Usage** adds `usage.db` to the data volume, made at the first start. An older version ignores
+  it, and deleting it (with the dashboard stopped) only starts the statistics again.
+- **The dashboard runs with `exec`**, so `docker stop` reaches it: it writes the last sums and ends
+  at once instead of being killed after 10 seconds.
 
 ### 2026-12 versions
 

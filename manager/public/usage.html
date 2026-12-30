@@ -113,7 +113,8 @@
         return e;
     };
     const full = n => n.toLocaleString();
-    const compact = n => n < 10000 ? full(n) : new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+    const short = n => new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+    const compact = n => n < 10000 ? full(n) : short(n);
     const size = n => {
         const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
         let i = 0;
@@ -198,7 +199,7 @@
         for (let i = 0; i <= 4; i++) {
             const v = max / 4 * i;
             root.append(svg('line', { x1: left, x2: W - right, y1: y(v), y2: y(v), stroke: i ? 'var(--grid)' : 'var(--axis)' }));
-            root.append(svg('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, max >= 10000 ? compact(v) : full(v)));
+            root.append(svg('text', { x: left - 8, y: y(v) + 4, 'text-anchor': 'end' }, max >= 10000 ? short(v) : full(v)));
         }
         const width = Math.min(24, Math.max(2, slot - Math.max(2, slot * 0.25)));
         const every = Math.ceil(n / Math.max(2, Math.floor((W - left) / 64)));
