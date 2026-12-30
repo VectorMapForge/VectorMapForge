@@ -51,8 +51,8 @@
             <label><input type="radio" name="mode" value="keys" onchange="setMode('keys')"> Only with a key</label>
         </div>
         <div class="muted">
-            Applies to the public port (tiles, styles, fonts, sprites, basemap). <code>/health</code> and
-            <code>/viewer.html</code> stay open; this admin port never needs a key. Keys are kept in
+            Applies to the public port (tiles, styles, fonts, sprites, basemap). <code>/health</code>,
+            <code>/viewer.html</code> and <code>/attribution.js</code> stay open; this admin port never needs a key. Keys are kept in
             <code>keys.json</code> in the data volume, not in exports.
         </div>
         <div id="modeWarn"></div>
@@ -74,6 +74,10 @@
             <div class="field">
                 <label>Allowed sites (one per line; empty = any)</label>
                 <textarea id="newSites" placeholder="https://maps.example.com&#10;*.example.com&#10;tauri://localhost"></textarea>
+            </div>
+            <div class="field"><label for="newAttribution">Attribution (where the map shows its credits)</label>
+                <select id="newAttribution"></select>
+                <div class="muted" style="margin-top:4px">Presets are made on the <a href="/attribution.html">Attribution</a> page.</div>
             </div>
         </div>
         <div class="row" style="margin-top:10px"><button onclick="createKey()">+ Create key</button></div>
@@ -132,8 +136,17 @@
         return data;
     }
 
+    // The presets of the Attribution page; the first choice follows what is set for everyone there.
+    let presets = [], everyone = '';
+    const presetOptions = chosen => `<option value="">Same as everyone (${esc(presets.find(p => p.id === everyone)?.name || 'Default')})</option>` +
+        presets.map(p => `<option value="${esc(p.id)}" ${p.id === chosen ? 'selected' : ''}>${esc(p.name)}</option>`).join('');
+
     async function load() {
-        state = await api('GET', '/api/access');
+        const [keys, attribution] = await Promise.all([api('GET', '/api/access'), api('GET', '/api/attribution')]);
+        state = keys;
+        ({ presets, everyone } = attribution);
+        const chosen = document.getElementById('newAttribution');
+        chosen.innerHTML = presetOptions(chosen.value);
         render();
     }
 
@@ -157,6 +170,8 @@
             <div class="key ${k.status === 'active' ? '' : 'off'}">${head(k)}
                 <div class="muted">issued ${when(k.created)} · ${k.expires ? `${k.status === 'expired' ? 'expired' : 'expires'} ${when(k.expires)}` : 'no end'} · last used ${when(k.lastUsed)}</div>
                 <div class="grid">
+                    <div class="field"><label for="attribution-${k.id}">Attribution (where the map shows its credits)</label>
+                        <select id="attribution-${k.id}" onchange="change('${k.id}', { attribution: this.value || null })">${presetOptions(k.attribution)}</select></div>
                     <div class="field"><label>Allowed sites</label><textarea id="sites-${k.id}">${esc(k.sites.join('\n'))}</textarea></div>
                 </div>
                 <div class="row">
@@ -210,9 +225,10 @@
             name: document.getElementById('newName').value,
             lifetime: document.getElementById('newLifetime').value,
             sites: lines('newSites'),
+            attribution: document.getElementById('newAttribution').value || null,
         });
         if (!made) return;
-        ['newName', 'newSites'].forEach(id => document.getElementById(id).value = '');
+        ['newName', 'newSites', 'newAttribution'].forEach(id => document.getElementById(id).value = '');
         document.getElementById('madeKey').value = made.key;
         document.getElementById('madeNote').textContent = '';
         document.getElementById('madeDialog').showModal();

@@ -92,6 +92,8 @@ curl -b cookie.txt -X POST http://localhost:8051/api/regenerate-styles   # regio
   so after a rollback the keys have to be made again.
 - **Usage** adds `usage.db` to the data volume, made at the first start. An older version ignores
   it, and deleting it (with the dashboard stopped) only starts the statistics again.
+- **Attribution** adds `attribution.json` to the data volume, made with the first change. The viewer
+  hid every credit before; it now shows them. An older version ignores the file.
 - **The dashboard runs with `exec`**, so `docker stop` reaches it: it writes the last sums and ends
   at once instead of being killed after 10 seconds.
 

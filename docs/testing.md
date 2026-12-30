@@ -51,7 +51,7 @@ own container (`vmftest_data`, `vmftest_temp`), not the default names. Its log s
 
 ## 3. Checks
 
-The access keys and the usage sums have their own tests, which need nothing running:
+The access keys, the usage sums and the attribution presets have their own tests, which need nothing running:
 
 ```bash
 docker run --rm -v "$PWD/manager":/app:ro -w /app oven/bun:1.5.0-alpine bun test
@@ -96,6 +96,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -H 'Origin: https://maps.example.com' "
 
 # Usage: what was just asked for, by key, and the refusals above
 curl -s -b $C "$A/api/usage?range=24h"                                     # "refused":{"missing":1,"site":1}
+
+# Attribution: what a map is told
+curl -s "$P/styles/global/style.json?key=$K" -H 'Origin: https://maps.example.com' | grep -o '"vectormapforge:attribution":{[^}]*'   # "position":"bottom-right",...
 
 # /data requests Express does not serve reach tileserver-rs with their full path
 curl -s -o /dev/null $P/data/no-such-source/style

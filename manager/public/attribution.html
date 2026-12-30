@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <title>VectorMapForge — Attribution</title>
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f0f2f5; color: #333; margin: 0; padding: 24px 24px 60px; }
+        .wrap { max-width: 900px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+        h1 { margin: 0; font-size: 22px; }
+        .card { background: white; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); padding: 16px 20px; }
+        .card h2 { margin: 0 0 10px; font-size: 16px; }
+        .muted { color: #666; font-size: 13px; line-height: 1.6; }
+        .err { background: #fdecea; border: 1px solid #f5c2c0; color: #a12622; border-radius: 4px; padding: 8px 12px; font-size: 13px; }
+        input, select { width: 100%; padding: 7px 9px; border: 1px solid #ccc; border-radius: 4px; font: inherit; font-size: 13px; background: #fff; }
+        label { display: block; font-size: 12px; color: #555; margin: 0 0 3px; font-weight: 600; }
+        .field { margin-bottom: 12px; }
+        .edit { display: grid; grid-template-columns: minmax(220px, 1fr) auto; gap: 24px; }
+        .margins { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+        button { padding: 7px 14px; border-radius: 5px; border: none; cursor: pointer; font-size: 13px; font-weight: 600; background: #1a73e8; color: white; }
+        button.secondary { background: #f1f3f4; color: #444; border: 1px solid #ddd; }
+        button.danger { background: #fdecea; color: #a12622; border: 1px solid #f5c2c0; }
+        .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+        .preset { border: 1px solid #e3e6ea; border-radius: 6px; padding: 12px 14px; display: flex; gap: 12px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
+        .preset + .preset { margin-top: 10px; }
+        .preset b { overflow-wrap: anywhere; }
+        .badge { font-size: 11px; padding: 2px 8px; border-radius: 10px; background: #e8f5e9; color: #2e7d32; font-weight: 600; margin-left: 8px; }
+        /* A phone, at its real size, so that margins look as they will. */
+        #preview { position: relative; width: 360px; height: 460px; border: 1px solid #bbb; border-radius: 18px; overflow: hidden; background: #f8f4f0; }
+        #preview > svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+        pre { background: #f4f5f7; border-radius: 4px; padding: 10px; font-size: 12px; overflow-x: auto; margin: 6px 0 14px; }
+        code { font-family: ui-monospace, Menlo, monospace; background: #f4f5f7; padding: 2px 6px; border-radius: 3px; font-size: 12px; }
+        [hidden] { display: none !important; }
+        @media (max-width: 720px) { .edit { grid-template-columns: 1fr; } #preview { width: 100%; } }
+    </style>
+</head>
+<body>
+<div class="wrap">
+    <h1>📍 Attribution <span style="font-weight:400;color:#888;font-size:0.7em">— where maps show their credits</span></h1>
+    <div class="err" id="error" role="alert" hidden></div>
+
+    <div class="card">
+        <h2>For everyone</h2>
+        <div class="field" style="max-width:360px;margin-bottom:8px"><select id="everyone" aria-label="Preset for everyone"></select></div>
+        <div class="muted">
+            Used for requests without a key and for every key that has no preset of its own. A key gets its own on the
+            <a href="/access.html">Access</a> page. A change shows when a map is loaded the next time.
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>Presets</h2>
+        <div id="presets"></div>
+    </div>
+
+    <div class="card">
+        <h2 id="editTitle">New preset</h2>
+        <form class="edit" id="form">
+            <div>
+                <div class="field"><label for="name">Name</label><input id="name" required placeholder="e.g. Mobile app" autocomplete="off"></div>
+                <div class="field"><label for="position">Position</label>
+                    <select id="position">
+                        <option value="top-left">Top left</option>
+                        <option value="top-center">Top center</option>
+                        <option value="top-right">Top right</option>
+                        <option value="bottom-left">Bottom left</option>
+                        <option value="bottom-center">Bottom center</option>
+                        <option value="bottom-right" selected>Bottom right</option>
+                    </select>
+                </div>
+                <div class="margins">
+                    <div class="field"><label for="marginY" id="labelY"></label><input type="number" id="marginY" min="0" max="200" step="1" value="0" required></div>
+                    <div class="field"><label for="marginX" id="labelX"></label><input type="number" id="marginX" min="0" max="200" step="1" value="0" required></div>
+                </div>
+                <div class="muted" style="margin-bottom:12px">Margins in pixels, 0 to 200. A phone's notch and home bar are added to them.</div>
+                <div class="row"><button id="save">+ Add preset</button><button type="button" class="secondary" id="cancel" hidden>Cancel</button></div>
+            </div>
+            <div id="preview" aria-label="Preview">
+                <svg viewBox="0 0 360 460" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+                    <path d="M0 330 C90 290 150 370 230 330 S330 290 360 310 V460 H0Z" fill="#bfd9f2"/>
+                    <path d="M-10 120 L370 210 M90 -10 L150 340 M250 -10 L215 325" stroke="#fff" stroke-width="9" fill="none"/>
+                    <path d="M-10 230 L370 60" stroke="#fbd98b" stroke-width="7" fill="none"/>
+                    <rect x="170" y="225" width="46" height="46" fill="#d5e8c8"/>
+                </svg>
+            </div>
+        </form>
+    </div>
+
+    <div class="card">
+        <h2>On your map</h2>
+        <div class="muted">The credits are asked for by the licences of the map, so a preset can place them but not hide them. The server tells each map where; the page or app has to follow it. Web page (MapLibre):</div>
+        <pre id="useWeb"></pre>
+        <div class="muted">
+            A page that leaves MapLibre's own control on shows the same credits at the bottom right, without a preset. An app that
+            draws them itself finds the texts, links, position and margins in the style, under
+            <code>metadata["vectormapforge:attribution"]</code>.
+        </div>
+    </div>
+</div>
+
+<script src="/attribution.js"></script>
+<script>
+    const $ = id => document.getElementById(id);
+    // Names are typed in by people: everything goes in as text, never as HTML.
+    function el(tag, props = {}, ...children) {
+        const e = Object.assign(document.createElement(tag), props);
+        e.append(...children.filter(c => c != null));
+        return e;
+    }
+    let state = null, editing = null;
+
+    async function api(method, url, body) {
+        const res = await fetch(url, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body && JSON.stringify(body) });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data;
+    }
+    // Sends one change and shows everything as it is afterwards. True when it worked.
+    async function send(method, url, body) {
+        $('error').hidden = true;
+        let ok = true;
+        try { await api(method, url, body); } catch (e) { ok = false; showError(e); }
+        await load();
+        return ok;
+    }
+    function showError(e) {
+        $('error').textContent = e.message;
+        $('error').hidden = false;
+        $('error').scrollIntoView({ block: 'nearest' });
+    }
+
+    const positionName = value => $('position').querySelector(`option[value="${value}"]`).textContent;
+    const sideOf = value => value.split('-');
+    function describe(p) {
+        const [side, across] = sideOf(p.position);
+        return `${positionName(p.position)} · ${p.marginY} px from the ${side}` + (across === 'center' ? '' : ` · ${p.marginX} px from the ${across}`);
+    }
+
+    function render() {
+        $('everyone').replaceChildren(...state.presets.map(p => el('option', { value: p.id, selected: p.id === state.everyone }, p.name)));
+        $('presets').replaceChildren(...state.presets.map(p => el('div', { className: 'preset' },
+            el('div', {},
+                el('b', {}, p.name), p.id === state.everyone ? el('span', { className: 'badge' }, 'everyone') : null,
+                el('div', { className: 'muted' }, describe(p)),
+                p.keys.length ? el('div', { className: 'muted' }, `Keys: ${p.keys.join(', ')}`) : null),
+            p.id === 'default' ? el('span', { className: 'muted' }, 'built in') : el('div', { className: 'row' },
+                el('button', { className: 'secondary', onclick: () => edit(p) }, 'Edit'),
+                el('button', { className: 'danger', onclick: () => confirm(`Delete the preset "${p.name}"?`) && send('DELETE', `/api/attribution/presets/${p.id}`) }, 'Delete')))));
+    }
+
+    const values = () => ({ name: $('name').value, position: $('position').value, marginX: $('marginX').valueAsNumber, marginY: $('marginY').valueAsNumber });
+    function preview() {
+        const v = values(), [side, across] = sideOf(v.position);
+        $('labelY').textContent = `From the ${side}`;
+        $('labelX').textContent = across === 'center' ? 'From the side' : `From the ${across}`;
+        $('marginX').disabled = across === 'center';
+        if (state) vmfAttribution.place($('preview'), { ...v, credits: state.credits });
+    }
+    function edit(p) {
+        editing = p?.id || null;
+        $('editTitle').textContent = p ? `Edit "${p.name}"` : 'New preset';
+        $('save').textContent = p ? 'Save' : '+ Add preset';
+        $('cancel').hidden = !p;
+        const v = p || { name: '', position: 'bottom-right', marginX: 0, marginY: 0 };
+        for (const id of ['name', 'position', 'marginX', 'marginY']) $(id).value = v[id];
+        preview();
+        if (p) { $('form').scrollIntoView({ block: 'center' }); $('name').focus({ preventScroll: true }); }
+    }
+
+    $('form').addEventListener('input', preview);
+    $('form').addEventListener('submit', async e => {
+        e.preventDefault();
+        const v = { ...values(), marginX: $('marginX').disabled ? 0 : values().marginX };
+        if (await send(editing ? 'PATCH' : 'POST', `/api/attribution/presets${editing ? `/${editing}` : ''}`, v)) edit(null);
+    });
+    $('cancel').addEventListener('click', () => edit(null));
+    $('everyone').addEventListener('change', e => send('PUT', '/api/attribution', { everyone: e.target.value }));
+
+    const publicBase = `${location.protocol}//${location.hostname}:8050`;
+    $('useWeb').textContent = `<script src="${publicBase}/attribution.js"><\/script>
+const map = new maplibregl.Map({
+  container: 'map',
+  style: '${publicBase}/styles/global/style.json?key=YOUR-KEY',
+  attributionControl: false,
+});
+vmfAttribution(map);`;
+
+    async function load() {
+        try { state = await api('GET', '/api/attribution'); render(); preview(); } catch (e) { showError(e); }
+    }
+    load();
+</script>
+<script src="/auth.js"></script>
+</body>
+</html>

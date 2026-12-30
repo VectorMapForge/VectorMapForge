@@ -11,6 +11,7 @@ const { gunzipSync, gzipSync } = require('zlib');
 const { createProxyMiddleware } = require('http-proxy-middleware');
 const { AccessKeys, KeyError } = require('./access-keys');
 const { Usage } = require('./usage');
+const { Attribution, CREDITS, CREDITS_HTML, creditsOf } = require('./attribution');
 
 const PUBLIC_PORT    = parseInt(process.env.PUBLIC_PORT || '3000');
 const ADMIN_PORT     = parseInt(process.env.ADMIN_PORT  || '3001');
@@ -445,7 +446,7 @@ function buildGlobalMbtiles() {
     metaStmt.run('maxzoom', '14');
     metaStmt.run('bounds', '-180,-85,180,85');
     metaStmt.run('center', '0,0,2');
-    metaStmt.run('attribution', '© OpenStreetMap contributors');
+    metaStmt.run('attribution', CREDITS_HTML);
     metaStmt.finalize();
     
     for (const file of regionFiles) {
@@ -748,9 +749,11 @@ function getPublicOrigin(req) {
 // outside a browser can send any header.
 // Kept in keys.json in the data volume, apart from db.json; not in exports. The admin port
 // needs no key. Rules and storage: access-keys.js. See README "Access Keys".
-const OPEN_PATHS = new Set(['/health', '/favicon.ico', '/favicon.svg', '/viewer.html']);
+const OPEN_PATHS = new Set(['/health', '/favicon.ico', '/favicon.svg', '/viewer.html', '/attribution.js']);
 const access = new AccessKeys(path.join(DATA_DIR, 'keys.json'));
 console.log(`[access] public port: ${access.mode === 'keys' ? 'keys only' : 'open to everyone'}`);
+// Where maps show their credits: for everyone, or as a key says (attribution.js).
+const attribution = new Attribution(path.join(DATA_DIR, 'attribution.json'));
 // Sums of the requests to the public port, for the Usage page (usage.js).
 const usage = new Usage(path.join(DATA_DIR, 'usage.db'));
 setInterval(() => {
@@ -823,6 +826,7 @@ function checkAccess(req, res, next) {
   }
   if (!reason) {
     access.touch(entry);
+    req.keyEntry = entry;
     if (given.inQuery) req.accessKey = given.key;
   }
   const { path } = req;
@@ -866,6 +870,7 @@ const tileserverUrl = process.env.TILESERVER_URL || 'http://localhost:8080';
 publicApp.get('/favicon.ico', (req, res) => res.redirect('/favicon.svg'));
 publicApp.get('/favicon.svg',  (req, res) => res.sendFile(path.join(__dirname, 'public/favicon.svg')));
 publicApp.get('/viewer.html',  (req, res) => res.sendFile(path.join(__dirname, 'public/viewer.html')));
+publicApp.get('/attribution.js', (req, res) => res.sendFile(path.join(__dirname, 'public/attribution.js'), { headers: { 'Cache-Control': 'no-cache' } }));
 publicApp.get('/health', (req, res) => res.json({ status: 'healthy', timestamp: new Date().toISOString() }));
 publicApp.use('/sprites', express.static(path.join(__dirname, 'public/sprites'), {
   setHeaders: res => res.setHeader('Cache-Control', cacheFor(86400)),
@@ -899,7 +904,7 @@ publicApp.get('/data/global.json', (req, res) => {
     maxzoom: 14,
     format: 'pbf',
     ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
-    attribution: '© OpenStreetMap contributors',
+    attribution: CREDITS_HTML,
   });
 });
 
@@ -964,7 +969,7 @@ publicApp.get('/data/:id.json', (req, res) => {
       ...extentFields(dataBounds(req.params.id),
         meta.bounds ? meta.bounds.split(',').map(Number) : [-180, -85, 180, 85],
         meta.center ? meta.center.split(',').map(Number) : [0, 0, 2]),
-      attribution: meta.attribution || '',
+      attribution: creditsOf(meta.attribution),
     });
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1038,6 +1043,11 @@ publicApp.get('/styles/:id/style.json', (req, res) => {
     }
     if (style.sprite) style.sprite = withKey(req, `${origin}/sprites/sprite`);
     style.glyphs = withKey(req, `${origin}/fonts/{fontstack}/{range}.pbf`);
+    // Where and what to credit, for the page or app that draws the map.
+    style.metadata = { ...style.metadata, 'vectormapforge:attribution': attribution.forKey(req.keyEntry) };
+    // It differs by key, and a change in the dashboard shows at the next load.
+    res.set('Cache-Control', 'no-cache');
+    res.set('Vary', 'Authorization, X-API-Key');
     res.json(addBasemap(style, origin, req));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
@@ -1059,7 +1069,7 @@ publicApp.get('/data.json', (req, res) => {
     id: 'global',
     tiles: [withKey(req, `${origin}/data/global/{z}/{x}/{y}.pbf`)],
     name: 'Global (all regions merged)',
-    attribution: '© OpenStreetMap contributors',
+    attribution: CREDITS_HTML,
     minzoom: 0,
     maxzoom: 14,
     ...extentFields(globalDataBounds(), [-180, -85, 180, 85], [0, 0, 2]),
@@ -1081,7 +1091,7 @@ publicApp.get('/data.json', (req, res) => {
           tiles: [withKey(req, `${origin}/data/${id}/{z}/{x}/{y}.pbf`)],
           name: meta.name || id,
           description: meta.description || '',
-          attribution: meta.attribution || '© OpenStreetMap contributors',
+          attribution: creditsOf(meta.attribution),
           minzoom: parseInt(meta.minzoom) || 0,
           maxzoom: parseInt(meta.maxzoom) || 14,
           ...extentFields(dataBounds(id),
@@ -1267,10 +1277,24 @@ adminApp.put('/api/access', accessApi(req => {
   console.log(`[access] public port: ${access.mode === 'keys' ? 'keys only' : 'open to everyone'}`);
   return { mode: access.mode };
 }));
-adminApp.post('/api/access/keys', accessApi(req => access.create(req.body)));
-adminApp.patch('/api/access/keys/:id', accessApi(req => access.update(req.params.id, req.body)));
+// A key may name a preset for its credits: only one that exists.
+const withPreset = body => { if (body?.attribution != null) attribution.get(body.attribution); return body; };
+adminApp.post('/api/access/keys', accessApi(req => access.create(withPreset(req.body))));
+adminApp.patch('/api/access/keys/:id', accessApi(req => access.update(req.params.id, withPreset(req.body))));
 adminApp.delete('/api/access/keys/:id', accessApi(req => access.revoke(req.params.id)));
 adminApp.post('/api/access/keys/:id/restore', accessApi(req => access.restore(req.params.id)));
+
+// Where maps show their credits (see README "Attribution").
+const keysWith = id => access.list().keys.filter(k => k.attribution === id && k.status !== 'revoked').map(k => k.name);
+adminApp.get('/api/attribution', accessApi(() => ({
+  everyone: attribution.everyone,
+  presets: attribution.presets.map(p => ({ ...p, keys: keysWith(p.id) })),
+  credits: CREDITS,
+})));
+adminApp.put('/api/attribution', accessApi(req => { attribution.setEveryone(req.body?.everyone); return { everyone: attribution.everyone }; }));
+adminApp.post('/api/attribution/presets', accessApi(req => attribution.create(req.body)));
+adminApp.patch('/api/attribution/presets/:id', accessApi(req => attribution.update(req.params.id, req.body)));
+adminApp.delete('/api/attribution/presets/:id', accessApi(req => { attribution.remove(req.params.id, keysWith(req.params.id)); return { ok: true }; }));
 
 // The sums of a range with the names of the keys, and the region each busy square lies in.
 adminApp.get('/api/usage', (req, res) => {

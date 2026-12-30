@@ -58,6 +58,12 @@ function cleanSites(list) {
   return sites;
 }
 
+// The id of an attribution preset (attribution.js), or null for that of everyone.
+function cleanPreset(value) {
+  if (value !== null && (typeof value !== 'string' || value.length > 100)) throw new KeyError('attribution must be the id of a preset, or null');
+  return value;
+}
+
 const hashOf = key => crypto.createHash('sha256').update(key).digest('hex');
 const sameName = (a, b) => a.toLowerCase() === b.toLowerCase();
 
@@ -210,7 +216,7 @@ class AccessKeys {
   }
 
   // The answer is the only time the key itself is given out.
-  create({ name, lifetime, sites = [] } = {}) {
+  create({ name, lifetime, sites = [], attribution = null } = {}) {
     const key = crypto.randomUUID();
     const now = this.now();
     const entry = {
@@ -223,6 +229,7 @@ class AccessKeys {
       created: new Date(now).toISOString(),
       expires: expiryOf(lifetime, now),
       lastUsed: null,
+      attribution: cleanPreset(attribution),
       revoked: null,
     };
     this.requireFree(entry.name);
@@ -230,7 +237,7 @@ class AccessKeys {
     return { ...this.view(entry), key };
   }
 
-  update(id, { name, enabled, sites } = {}) {
+  update(id, { name, enabled, sites, attribution } = {}) {
     const entry = this.get(id);
     const change = {};
     if (name !== undefined) {
@@ -242,6 +249,7 @@ class AccessKeys {
       change.enabled = enabled;
     }
     if (sites !== undefined) change.sites = cleanSites(sites);
+    if (attribution !== undefined) change.attribution = cleanPreset(attribution);
     this.commit(() => { Object.assign(entry, change); });
     return this.view(entry);
   }
@@ -262,4 +270,4 @@ class AccessKeys {
   }
 }
 
-module.exports = { AccessKeys, KeyError, expiryOf, NAME_MAX, TRASH_DAYS, LIFETIMES };
+module.exports = { AccessKeys, KeyError, cleanName, sameName, expiryOf, NAME_MAX, TRASH_DAYS, LIFETIMES };

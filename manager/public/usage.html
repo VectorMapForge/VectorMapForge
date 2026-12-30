@@ -96,6 +96,7 @@
 <div id="tip" hidden></div>
 
 <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+<script src="/attribution.js"></script>
 <script>
     const $ = id => document.getElementById(id);
     // Names of keys are typed in by people: everything goes in as text, never as HTML.
@@ -288,7 +289,8 @@
         if (!map) {
             const style = await fetch('/styles/global/style.json').then(r => r.ok ? r.json() : null).catch(() => null);
             if (map) return; // drawn by a later call meanwhile, with the newest data
-            map = new maplibregl.Map({ container: 'map', style: style || { version: 8, sources: {}, layers: [] }, center: [0, 20], zoom: 1, dragRotate: false, attributionControl: { compact: true, customAttribution: '© OpenStreetMap contributors' } });
+            map = new maplibregl.Map({ container: 'map', style: style || { version: 8, sources: {}, layers: [] }, center: [0, 20], zoom: 1, dragRotate: false, attributionControl: false });
+            vmfAttribution(map);
             map.addControl(new maplibregl.NavigationControl({ showCompass: false }));
             map.on('styleimagemissing', e => { if (!map.hasImage(e.id)) map.addImage(e.id, { width: 1, height: 1, data: new Uint8Array(4) }); });
             map.on('load', () => {

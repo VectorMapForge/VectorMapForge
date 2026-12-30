@@ -6,13 +6,11 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <script src="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.js"></script>
+    <script src="/attribution.js"></script>
     <link href="https://unpkg.com/maplibre-gl@5.24.2/dist/maplibre-gl.css" rel="stylesheet" />
     <style>
         body { margin: 0; padding: 0; overflow: hidden; }
         #map { position: absolute; top: 0; bottom: 0; width: 100%; }
-        /* Hide all MapLibre default UI */
-        .maplibregl-ctrl-top-right, .maplibregl-ctrl-bottom-right, 
-        .maplibregl-ctrl-top-left, .maplibregl-ctrl-bottom-left { display: none !important; }
     </style>
 </head>
 <body>
@@ -75,8 +73,9 @@
             zoom: zoom,
             // bounds, when set, replaces center and zoom: the whole region on screen.
             ...(!hasPosition && dataBounds ? { bounds: dataBounds, fitBoundsOptions: { padding: 40, maxZoom: 16 } } : {}),
-            attributionControl: { compact: true, customAttribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors' }
+            attributionControl: false, // shown by vmfAttribution, where the dashboard says
         });
+        vmfAttribution(window._map);
 
         // Add a transparent placeholder for any missing sprite icons
         window._map.on('styleimagemissing', (e) => {

@@ -8,9 +8,9 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 |:---:|:---:|:---:|
 | ![Server](images/screenshot_010.png) | ![Forge](images/screenshot_020.png) | ![Map](images/screenshot_030.png) |
 
-| Access Keys | Usage (example data) |
-|:---:|:---:|
-| ![Access keys](images/screenshot_040.png) | ![Usage](images/screenshot_050.png) |
+| Access Keys | Usage (example data) | Attribution |
+|:---:|:---:|:---:|
+| ![Access keys](images/screenshot_040.png) | ![Usage](images/screenshot_050.png) | ![Attribution](images/screenshot_060.png) |
 
 ## Features
 
@@ -22,6 +22,7 @@ Self-hosted OpenStreetMap vector tile server with ultra-low memory footprint. Ru
 - **Access keys** with an end and allowed sites, for a map that is not open to everyone
   ([Access Keys](#access-keys)).
 - **Usage:** who uses the map, how much and where, without recording people ([Usage](#usage)).
+- **Attribution:** where each map shows its credits, by named presets ([Attribution](#attribution)).
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -233,7 +234,7 @@ dashboard switches it to **only with a key** and manages the keys.
 - **Kept** in `keys.json` in the data volume, apart from the tiles: not in exports, so a desktop's
   keys never reach a server. Lost with the volume (`make clean`); in the volume backup.
 - **Checked** on the public port for `/data`, `/styles`, `/fonts`, `/sprites` and `/basemap`.
-  `/health` and `/viewer.html` stay open (the viewer has no data of its own). The admin port
+  `/health`, `/viewer.html` and `/attribution.js` stay open (they have no map data). The admin port
   needs a login instead of a key.
 - **Behind keys**, responses are marked `private` so a CDN does not keep serving a revoked key.
 
@@ -291,6 +292,50 @@ requests were refused, and a map of what was looked at.
 - Sums are written once a minute and at `docker stop`; a crash loses the last minute. If the file
   cannot be written, the map goes on working without statistics.
 
+## Attribution
+
+The licences of the map ask for its credits, *© OpenMapTiles © OpenStreetMap contributors*, on
+every map that is shown. **📍 Attribution** in the dashboard says where:
+
+- **Preset:** a name, one of six positions (top or bottom; left, center or right) and margins of
+  0 to 200 pixels. *Default* (bottom right, no margins) is always there; add up to 50 of your own.
+  A preset in use cannot be deleted.
+- **For everyone:** the preset of requests without a key and of keys without one of their own.
+- **For a key:** chosen on the 🔑 Access page, for example to keep clear of an app's buttons.
+- **No preset hides the credits.** Kept in `attribution.json` in the data volume, not in exports.
+
+The server only tells where; the page or app that draws the map has to follow. The built-in viewer
+does. A change shows when a map is loaded the next time.
+
+**Web page (MapLibre GL JS):**
+```html
+<script src="https://tiles.example.com/attribution.js"></script>
+<script>
+  const map = new maplibregl.Map({
+    container: 'map',
+    style: 'https://tiles.example.com/styles/global/style.json?key=KEY',
+    attributionControl: false,
+  });
+  vmfAttribution(map);
+</script>
+```
+A page that leaves MapLibre's own control on shows the same credits (from the TileJSON) at the
+bottom right, without a preset.
+
+**App that draws the credits itself:** read them from `style.json`, and show them as text with their
+links:
+```json
+"metadata": {
+  "vectormapforge:attribution": {
+    "position": "bottom-right", "marginX": 0, "marginY": 0,
+    "credits": [
+      { "text": "© OpenMapTiles", "url": "https://openmaptiles.org/" },
+      { "text": "© OpenStreetMap contributors", "url": "https://www.openstreetmap.org/copyright" }
+    ]
+  }
+}
+```
+
 ## Data Management
 
 ### Understanding Storage
@@ -299,7 +344,7 @@ VectorMapForge uses **Docker named volumes** (not bind mounts):
 
 | Volume | Purpose | Persist? |
 |--------|---------|----------|
-| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), usage sums (`usage.db`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
+| `osm_persistent_data` | MBTiles, `db.json`, the admin login (`admin.json`) and access keys (`keys.json`), usage sums (`usage.db`), attribution presets (`attribution.json`), source lists, the coastline data for builds (`sources/coastline`, 1.2 GB, desktop only), styles and fonts; a region's PBF only while it builds | ✅ Yes |
 | `osm_build_temp` | Tilemaker's working files during a build (desktop mode only) | Kept, but safe to delete |
 
 **Why volumes?**
@@ -350,7 +395,7 @@ docker run --rm -v osm_persistent_data:/data \
 ### Public Endpoints (Port 8050 by default)
 
 All endpoints accessible publicly (or from Tauri app, browser, etc.). With access keys on,
-every endpoint but `/health` and `/viewer.html` needs a key (see [Access Keys](#access-keys)):
+every endpoint but `/health`, `/viewer.html` and `/attribution.js` needs a key (see [Access Keys](#access-keys)):
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -364,6 +409,7 @@ every endpoint but `/health` and `/viewer.html` needs a key (see [Access Keys](#
 | GET | `/fonts/{fontstack}/{range}.pbf` | Font glyphs |
 | GET | `/sprites/*` | Style sprites |
 | GET | `/basemap/*.geojson` | World basemap (oceans, borders, country names; `coverage.geojson`: where regions carry their own sea) |
+| GET | `/attribution.js` | Shows the credits on a MapLibre map (see [Attribution](#attribution)) |
 | GET | `/viewer.html` | Web map viewer (`/` itself is not served); fits the region's data unless the URL gives a position |
 
 Other `/data/*` requests are passed to tileserver-rs.
@@ -400,10 +446,15 @@ Management endpoints (not exposed to public):
 | PUT | `/api/auth/account` | Change email and/or password (`{"currentPassword","email","newPassword"}`) |
 | GET | `/api/access` | Access mode (`open` or `keys`) and the keys |
 | PUT | `/api/access` | Set the mode (`{"mode":"keys"}`) |
-| POST | `/api/access/keys` | New key (`{"name","lifetime":"day\|week\|month\|year\|unlimited","sites":[...]}`); the answer has the `key`, this once |
-| PATCH | `/api/access/keys/{id}` | Change `name`, `enabled` or `sites` |
+| POST | `/api/access/keys` | New key (`{"name","lifetime":"day\|week\|month\|year\|unlimited","sites":[...],"attribution":"preset id"}`); the answer has the `key`, this once |
+| PATCH | `/api/access/keys/{id}` | Change `name`, `enabled`, `sites` or `attribution` (a preset's id, or `null` for everyone's) |
 | DELETE | `/api/access/keys/{id}` | Revoke a key (to the trash for 30 days) |
 | POST | `/api/access/keys/{id}/restore` | Take a key out of the trash |
+| GET | `/api/attribution` | Attribution presets, and which one is for everyone |
+| PUT | `/api/attribution` | Set the preset for everyone (`{"everyone":"preset id"}`) |
+| POST | `/api/attribution/presets` | New preset (`{"name","position":"top-left","marginX":0,"marginY":0}`) |
+| PATCH | `/api/attribution/presets/{id}` | Change a preset |
+| DELETE | `/api/attribution/presets/{id}` | Delete a preset that nothing uses |
 | GET | `/api/usage` | Usage sums (`?range=24h`, `7d`, `30d` or `1y`; `&offset=540`: minutes ahead of UTC, for where days begin) |
 | GET | `/api/config` | Instance settings (`buildDisabled`) |
 | GET | `/api/sources` | Available OSM sources |
@@ -648,7 +699,8 @@ World basemap: [Natural Earth](https://www.naturalearthdata.com/) (public domain
 required)
 
 Tile schema and map design: [© OpenMapTiles](https://openmaptiles.org/) (CC-BY 4.0). Its licence
-asks for this credit, with the link, in the corner of the map beside OpenStreetMap's.
+asks for this credit, with the link, on the map beside OpenStreetMap's: see
+[Attribution](#attribution).
 
 ## Third Party Licenses
 
